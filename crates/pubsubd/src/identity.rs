@@ -33,7 +33,7 @@ use zeroize::Zeroizing;
 pub fn load(path: &Path) -> Result<Keypair> {
     let mut file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .with_context(|| format!("opening identity {}", path.display()))?;
     let metadata = file.metadata()?;
