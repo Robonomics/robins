@@ -132,7 +132,8 @@ jobs:
       id: package
       run: |
         packages=(debian/*.deb)
-        test "${#packages[@]}" -eq 1 && test -f "${packages[0]}"
+        test "${#packages[@]}" -eq 1
+        test -f "${packages[0]}"
         echo "path=${packages[0]}" >> "$GITHUB_OUTPUT"
 
     - name: Upload Debian package
