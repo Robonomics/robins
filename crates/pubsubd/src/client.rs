@@ -69,7 +69,7 @@ pub(crate) async fn watch(args: Watch) -> Result<()> {
                 message,
                 ..
             })) => {
-                let mut out = std::io::stdout().lock();
+                let mut output = Vec::new();
                 if args.json {
                     let line = JsonMessage {
                         topic: message.topic.to_string(),
@@ -78,12 +78,23 @@ pub(crate) async fn watch(args: Watch) -> Result<()> {
                         received_at: chrono::Utc::now().to_rfc3339(),
                         data: STANDARD.encode(&message.data),
                     };
-                    serde_json::to_writer(&mut out, &line)?;
+                    serde_json::to_writer(&mut output, &line)?;
                 } else {
-                    out.write_all(&message.data)?;
+                    output.write_all(&message.data)?;
                 }
-                writeln!(out)?;
-                out.flush()?;
+                writeln!(output)?;
+                let (sender, receiver) = tokio::sync::oneshot::channel();
+                std::thread::Builder::new()
+                    .name("pubsubd-output".into())
+                    .spawn(move || {
+                        let result = (|| -> std::io::Result<()> {
+                            let mut out = std::io::stdout().lock();
+                            out.write_all(&output)?;
+                            out.flush()
+                        })();
+                        drop(sender.send(result));
+                    })?;
+                receiver.await??;
                 received += 1;
                 if received == args.count {
                     return Ok(());
