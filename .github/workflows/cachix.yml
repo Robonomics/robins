@@ -38,7 +38,7 @@ jobs:
       status: ${{ job.status }}
     strategy:
       matrix:
-        package: [libcps,mqtt-bridge,edge]
+        package: [libcps,mqtt-bridge,edge,pubsubd]
     steps:
       - uses: actions/checkout@v5
 
