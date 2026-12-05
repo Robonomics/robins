@@ -41,6 +41,9 @@ This repository is organized as a Cargo workspace with the following structure:
   - Protocol definitions come in as a git submodule of [`airalab/connectivity-protocol`](https://github.com/airalab/connectivity-protocol) — clone with `--recurse-submodules`
   - See [crates/edge/README.md](crates/edge/README.md) for detailed documentation
 
+- **`crates/pubsubd/`** - experimental libp2p GossipSub relay
+  - See [crates/pubsubd/README.md](crates/pubsubd/README.md) for setup and current limitations
+
 ### Development Infrastructure
 
 - **`nix/`** - Nix flake modules and build configurations

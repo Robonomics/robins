@@ -59,6 +59,35 @@ jobs:
       - name: Build static binaries
         run: ./scripts/build-static.sh production
 
+      - name: Install Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+
+      - name: Install cargo-deb
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb@3.8.0
+
+      - name: Build pubsubd Debian package
+        run: |
+          # The Docker build creates target as root; cargo-deb needs a temp directory there.
+          sudo chown "$(id -u):$(id -g)" target
+          if readelf -l target/production/pubsubd | grep -q INTERP ||
+             readelf -d target/production/pubsubd | grep -q '(NEEDED)'; then
+            echo "pubsubd is not statically linked" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/pubsubd-deb"
+          cargo deb -p pubsubd --profile production --no-build --no-strip --output "$RUNNER_TEMP/pubsubd-deb/"
+          packages=("$RUNNER_TEMP"/pubsubd-deb/*.deb)
+          test "${#packages[@]}" -eq 1
+          test -f "${packages[0]}"
+          dpkg-deb --contents "${packages[0]}" | grep -F 'lib/systemd/system/pubsubd.service'
+          expected=$(sha256sum target/production/pubsubd | cut -d ' ' -f1)
+          actual=$(dpkg-deb --fsys-tarfile "${packages[0]}" | tar -xO ./usr/bin/pubsubd | sha256sum | cut -d ' ' -f1)
+          test "$expected" = "$actual"
+
       - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.platform.arch }}
@@ -66,6 +95,15 @@ jobs:
             target/production/cps
             target/production/mqtt-bridge
             target/production/edge
+            target/production/pubsubd
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: debian-${{ matrix.platform.arch }}
+          path: ${{ runner.temp }}/pubsubd-deb/*.deb
+          if-no-files-found: error
           retention-days: 7
 
   build-macos:
@@ -106,4 +144,6 @@ jobs:
             target/${{ matrix.platform.target }}/production/cps
             target/${{ matrix.platform.target }}/production/mqtt-bridge
             target/${{ matrix.platform.target }}/production/edge
+            target/${{ matrix.platform.target }}/production/pubsubd
+          if-no-files-found: error
           retention-days: 7

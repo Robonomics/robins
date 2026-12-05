@@ -40,6 +40,12 @@ jobs:
           pattern: '{linux,macos}-*'
           path: artifacts
 
+      - name: Download Debian packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: 'debian-*'
+          path: debian-artifacts
+
       - name: Package archives
         run: |
           mkdir -p dist
@@ -47,12 +53,15 @@ jobs:
             platform=$(basename "$dir")   # e.g. linux-x86_64
             name="robins-${TAG}-${platform}"
             mkdir -p "stage/${name}"
-            cp "$dir"/{cps,mqtt-bridge,edge} LICENSE "stage/${name}/"
-            chmod +x "stage/${name}"/{cps,mqtt-bridge,edge}
+            cp "$dir"/{cps,mqtt-bridge,edge,pubsubd} LICENSE "stage/${name}/"
+            chmod +x "stage/${name}"/{cps,mqtt-bridge,edge,pubsubd}
             # Flat layout: `curl ... | tar -xz` unpacks binaries into the cwd
             tar -C "stage/${name}" -czf "dist/${name}.tar.gz" .
           done
-          (cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
+          for arch in x86_64 aarch64; do
+            cp debian-artifacts/debian-"$arch"/*.deb "dist/pubsubd-${TAG}-linux-${arch}.deb"
+          done
+          (cd dist && sha256sum -- *.tar.gz *.deb > SHA256SUMS)
           ls -l dist
           cat dist/SHA256SUMS
 

@@ -1,6 +1,7 @@
 name: Release
 permissions:
-  contents: write 
+  actions: read
+  contents: write
 
 on:
   push:
@@ -21,21 +22,38 @@ jobs:
     outputs:
       release_url: ${{ steps.create-release.outputs.html_url }}
       upload_url: ${{ steps.create-release.outputs.upload_url }}
+      runtime_available: ${{ steps.runtime.outputs.available }}
     steps:
     - uses: actions/checkout@v5
 
+    - name: Check for runtime artifact
+      id: runtime
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        ids=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+          --jq '.artifacts[] | select(.name == "robonomics-runtime" and (.expired | not)) | .id')
+        if [ -n "$ids" ]; then
+          echo "available=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "available=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Download runtime
+      if: steps.runtime.outputs.available == 'true'
       uses: actions/download-artifact@v4
       with:
         name: robonomics-runtime
         path: runtime-artifacts
 
     - name: Use Node.js 22.x
+      if: steps.runtime.outputs.available == 'true'
       uses: actions/setup-node@v4
       with:
         node-version: 22.x
 
     - name: Get the latest release
+      if: steps.runtime.outputs.available == 'true'
       id: latest-release
       uses: pozetroninc/github-action-get-latest-release@v0.5.0
       with:
@@ -43,6 +61,7 @@ jobs:
         excludes: "prerelease, draft"
 
     - name: Generate Release Body
+      if: steps.runtime.outputs.available == 'true'
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       id: generate-release-body
@@ -50,6 +69,15 @@ jobs:
         cd .github/scripts
         yarn
         yarn -s run ts-node generate-release-body.ts generate --owner "${{ github.repository_owner }}" --repo "$(basename ${{ github.repository }})" --from "${{ steps.latest-release.outputs.release }}" --to "${{ github.ref_name }}" --srtool-report-folder '../../runtime-artifacts/' > ../../body.md
+
+    - name: Generate toolbox release notes
+      if: steps.runtime.outputs.available != 'true'
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+          -f tag_name="$TAG" --jq .body > body.md
 
     - name: Create Release Draft
       id: create-release
@@ -67,27 +95,84 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        bin: [robonomics,cps]
-        os: [linux, macos] 
+        bin: [cps, mqtt-bridge, edge, pubsubd]
+        os: [linux, macos]
         arch: [x86_64, aarch64]
     steps:
     - name: Download pre-built artifact
       uses: actions/download-artifact@v4
       with:
-        name: ${{ matrix.bin }}-${{ matrix.os }}-${{ matrix.arch }}
-        path: ${{ matrix.bin }}-${{ matrix.os }}-${{ matrix.arch }} 
+        name: ${{ matrix.os }}-${{ matrix.arch }}
+        path: binaries
 
-    - name: Upload binaries
+    - name: Upload binary
       uses: actions/upload-release-asset@v1
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       with:
         upload_url: ${{ needs.publish-release-draft.outputs.upload_url }}
-        asset_path: ${{ matrix.bin }}-${{ matrix.os }}-${{ matrix.arch }}
+        asset_path: binaries/${{ matrix.bin }}
         asset_name: ${{ matrix.bin }}-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
         asset_content_type: application/octet-stream
 
+  upload-debian:
+    needs: publish-release-draft
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+    - name: Download Debian package
+      uses: actions/download-artifact@v4
+      with:
+        name: debian-${{ matrix.arch }}
+        path: debian
+
+    - name: Find package
+      id: package
+      run: |
+        packages=(debian/*.deb)
+        test "${#packages[@]}" -eq 1
+        test -f "${packages[0]}"
+        echo "path=${packages[0]}" >> "$GITHUB_OUTPUT"
+
+    - name: Upload Debian package
+      uses: actions/upload-release-asset@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        upload_url: ${{ needs.publish-release-draft.outputs.upload_url }}
+        asset_path: ${{ steps.package.outputs.path }}
+        asset_name: pubsubd-${{ github.ref_name }}-linux-${{ matrix.arch }}.deb
+        asset_content_type: application/vnd.debian.binary-package
+
+  upload-robonomics:
+    if: needs.publish-release-draft.outputs.runtime_available == 'true'
+    needs: publish-release-draft
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [linux, macos]
+        arch: [x86_64, aarch64]
+    steps:
+    - name: Download pre-built artifact
+      uses: actions/download-artifact@v4
+      with:
+        name: robonomics-${{ matrix.os }}-${{ matrix.arch }}
+        path: binaries
+
+    - name: Upload binary
+      uses: actions/upload-release-asset@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        upload_url: ${{ needs.publish-release-draft.outputs.upload_url }}
+        asset_path: binaries/robonomics
+        asset_name: robonomics-${{ github.ref_name }}-${{ matrix.os }}-${{ matrix.arch }}
+        asset_content_type: application/octet-stream
+
   upload-runtimes:
+    if: needs.publish-release-draft.outputs.runtime_available == 'true'
     needs: publish-release-draft
     runs-on: ubuntu-latest
     steps:

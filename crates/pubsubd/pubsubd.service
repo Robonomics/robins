@@ -1,0 +1,19 @@
+[Unit]
+Description=Libp2p gossipsub relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=pubsubd
+StateDirectoryMode=0700
+ExecStart=/usr/bin/pubsubd run --listen /ip4/0.0.0.0/tcp/4001 --listen /ip4/127.0.0.1/tcp/4002/ws --topic airalab.lighthouse.5.robonomics.eth --topic sensors.social/v1 --topic sensors.social/v1/staging --identity /var/lib/pubsubd/key --metrics 127.0.0.1:9102
+Restart=always
+RestartSec=5
+MemoryMax=192M
+NoNewPrivileges=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
