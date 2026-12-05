@@ -83,6 +83,12 @@ impl InboundIpLimit {
         self.connections.insert(id, ip);
         Ok(())
     }
+
+    /// Number of inbound connections currently counted against the per-IP quota.
+    #[cfg(test)]
+    pub fn tracked(&self) -> usize {
+        self.connections.len()
+    }
 }
 
 impl NetworkBehaviour for InboundIpLimit {
