@@ -79,10 +79,13 @@ pub(crate) async fn watch(args: Watch) -> Result<()> {
                         data: STANDARD.encode(&message.data),
                     };
                     serde_json::to_writer(&mut output, &line)?;
+                    writeln!(output)?;
                 } else {
                     output.write_all(&message.data)?;
+                    if args.newline {
+                        writeln!(output)?;
+                    }
                 }
-                writeln!(output)?;
                 write_output(output).await?;
                 received += 1;
                 if received == args.count {

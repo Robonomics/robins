@@ -210,7 +210,7 @@ pub(crate) async fn run(args: Run) -> Result<()> {
     eprintln!("Peer ID: {}", swarm.local_peer_id());
     let server = metrics::serve(listener, registry, rss);
     tokio::pin!(server);
-    let shutdown = tokio::signal::ctrl_c();
+    let shutdown = crate::shutdown::termination_signal();
     tokio::pin!(shutdown);
     let mut retry = tokio::time::interval(Duration::from_secs(15));
     loop {
@@ -265,21 +265,40 @@ mod tests {
     }
 
     #[test]
-    fn message_ids_match_edge_payload_sha256() {
-        let message = gossipsub::Message {
-            source: None,
-            data: b"abc".to_vec(),
-            sequence_number: None,
-            topic: gossipsub::IdentTopic::new("test").hash(),
+    fn message_ids_match_shared_vectors() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/msgid-vectors.json"))
+                .unwrap();
+        let vectors = fixture["vectors"].as_array().unwrap();
+        assert!(!vectors.is_empty());
+        for vector in vectors {
+            let message = gossipsub::Message {
+                source: None,
+                data: hex::decode(vector["payload_hex"].as_str().unwrap()).unwrap(),
+                sequence_number: None,
+                topic: gossipsub::IdentTopic::new(vector["topic"].as_str().unwrap()).hash(),
+            };
+            assert_eq!(
+                hex::encode(message_id(&message).0),
+                vector["message_id_hex"].as_str().unwrap(),
+                "{}",
+                vector["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn message_ids_are_topic_aware() {
+        let id = |topic: &str| {
+            message_id(&gossipsub::Message {
+                source: None,
+                data: b"abc".to_vec(),
+                sequence_number: None,
+                topic: gossipsub::IdentTopic::new(topic).hash(),
+            })
         };
-        assert_eq!(
-            message_id(&message),
-            gossipsub::MessageId::from(vec![
-                0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
-                0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
-                0xf2, 0x00, 0x15, 0xad,
-            ])
-        );
+        assert_ne!(id("a"), id("b"));
+        assert_eq!(id("a"), id("a"));
     }
 
     #[tokio::test]

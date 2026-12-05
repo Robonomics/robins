@@ -218,10 +218,10 @@ impl EdgeApp {
     }
 }
 
-/// Run the gateway until a `Ctrl-C` (SIGINT) is received, then shut down.
+/// Run the gateway until SIGINT or SIGTERM is received, then shut down.
 pub async fn run(config: Config) -> anyhow::Result<()> {
     let app = EdgeApp::start(config).await?;
-    tokio::signal::ctrl_c()
+    crate::shutdown::termination_signal()
         .await
         .context("failed to listen for shutdown signal")?;
     tracing::info!("shutdown signal received");

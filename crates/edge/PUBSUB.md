@@ -40,10 +40,8 @@ and bootstrap to one another. Bootstrap addresses must end in `/p2p/PEER_ID`.
 The node retries disconnected bootstrap peers every 15 seconds. TCP and WS
 use Noise and Yamux. Only loopback WS listeners are accepted; the server does
 not load TLS certificates. Remote subscription topics are restricted to the
-configured topics; duplicate or empty topics are rejected. Message IDs are raw
-SHA-256 hashes of payload bytes, matching the edge gateway; identical payloads
-are deduplicated even across topics. Peers on the same gossipsub network should
-use the same message-ID scheme.
+configured topics; duplicate or empty topics are rejected. Message IDs use the
+universal topic-aware scheme described in [Message IDs](#message-ids).
 
 `--max-connections`, `--max-inbound`, `--max-inbound-per-ip`,
 `--max-inbound-per-loopback-ip`, and
@@ -63,7 +61,9 @@ proxy's explicit addresses before applying browser-IP limits.
 `watch`, `publish`, and `peers` require a remote `--peer` and a single `--topic`;
 they do not start a relay or discover a default peer. They time out after 10
 seconds by default. `watch --json` outputs JSON Lines with base64 payloads.
-Non-JSON watch output adds a newline after each raw payload. `publish` reads
+Non-JSON watch output is byte-exact: it writes each raw payload unchanged and
+appends nothing. Pass `--newline` to add one explicit `\n` after each payload
+when line framing is wanted (it cannot be combined with `--json`). `publish` reads
 stdin or `--file`; a successful publish means the message was queued, not
 that recipients acknowledged delivery. `peers` reports directly connected
 subscribers after a one-second discovery period following connection, not the
@@ -100,23 +100,68 @@ circuit relay, but not WebTransport. A new WSS address has the form
 redeploy it when the host or Peer ID changes. No frontend configuration has
 been changed in this repository.
 
-**Message-ID incompatibility:** the current frontend does not configure
-`msgIdFn`. Its js-libp2p gossipsub 10.1.1 defaults to StrictSign and IDs
-derived from the binary publisher Peer ID followed by the eight-byte big-endian
-sequence number, not the raw SHA-256 payload digest used by edge. Configure
-the browser's `msgIdFn` to return that digest before relying on gossip
-interoperability, and test peer scoring and actual WSS exchange end to end.
-
-The [connectivity-cloud broadcaster](https://github.com/PinoutLimited/connectivity-cloud/blob/3b6ce957b67e2dcd919e6fd04cbedd4585d62809/services/pubsub-broadcaster/src/libp2p-node.ts)
-also leaves `msgIdFn` at its default. Its gossipsub 14.1.2 StrictSign default
-uses the protobuf-encoded public key followed by the eight-byte big-endian
-sequence number, not the edge payload hash. It likewise needs alignment before
-deployment. Its code defaults to topic `sensors.social/v1` (despite a different
-default stated in its README), which is included in the example systemd unit.
+**Message-ID migration:** the frontend does not configure `msgIdFn`, so
+js-libp2p gossipsub 10.1.1 (StrictSign) derives IDs from the publisher Peer ID
+and sequence number. The connectivity-cloud broadcaster
+(gossipsub 14.1.2, protobuf public key plus sequence number) likewise uses the
+default. Both must set `msgIdFn` to the [scheme below](#message-ids) before
+gossip interoperability is relied upon. The broadcaster's code defaults to
+topic `sensors.social/v1` (despite a different default stated in its README),
+which is included in the example systemd unit.
 
 For rollout, first add a fourth node alongside all existing entries; confirm
 traffic and browser compatibility before retiring old nodes one at a time.
 Do not treat the current Rust-only integration tests as browser validation.
+
+## Message IDs
+
+Every GossipSub participant (edge gateway, relay, browser, connectivity-cloud
+broadcaster) and every topic, including map topics, uses one Message ID:
+
+```text
+SHA-256(domain || topic_length || topic || payload)
+```
+
+- `domain`: the UTF-8 bytes of `sensors.social/msgid/v1` followed by one zero
+  byte.
+- `topic_length`: the UTF-8 byte length of the topic as an unsigned 32-bit
+  big-endian integer.
+- `topic`: the exact GossipSub topic name as UTF-8.
+- `payload`: the original raw message bytes, never decoded, normalized or
+  re-serialized.
+
+The same payload on different topics therefore has different IDs, and
+byte-identical payloads on one topic are deduplicated, including when a message
+reaches a node both through the connectivity-cloud path and a fallback edge
+relay. This is a protocol-wide breaking change with no legacy compatibility:
+the former payload-only SHA-256 ID is removed, and a participant using a
+different scheme will not deduplicate against upgraded peers.
+
+Shared test vectors are in
+[`tests/fixtures/msgid-vectors.json`](tests/fixtures/msgid-vectors.json)
+(`topic`, `payload_hex`, `message_id_hex`). They are verified by the Rust
+unit test `message_ids_match_shared_vectors` and are intended to move to
+connectivity-protocol so Rust and JavaScript implementations are checked against
+the same file.
+
+### Migration checklist
+
+The migration is complete only when all of the following hold:
+
+1. robins (this repository), sensors.social, connectivity-cloud and
+   connectivity-protocol all implement the scheme above and pass the shared
+   vectors.
+2. Browser JavaScript GossipSub interoperates with a Rust edge relay over WSS.
+3. The connectivity-cloud PubSub broadcaster interoperates with a Rust edge
+   relay.
+4. The same topic and byte-identical payload yield identical IDs in every
+   implementation.
+5. A message arriving through both the primary connectivity-cloud path and the
+   fallback edge relay path is delivered once.
+
+The tests in this repository cover Rust-to-Rust behaviour only (including
+suppression of identical payloads from distinct publishers); items 2 to 5 need
+integration tests in the other repositories.
 
 ## Metrics and packaging
 
@@ -135,6 +180,8 @@ uses a systemd dynamic unprivileged user and a writable `StateDirectory`.
 The 192 MiB systemd limit and 4096 file descriptor limit are provisional,
 not validated for 200 browsers; measure RSS and connection counts on the target
 workload and override them in a drop-in before production deployment.
+The relay shuts down gracefully on SIGINT or SIGTERM, so `systemctl stop`
+(which sends SIGTERM) exits with status 0.
 Nightly and release Debian artifacts reuse the static production binary built
 by the Linux job (`cargo deb --profile production --no-build`).
 Before enabling it, use a systemd drop-in to replace `ExecStart` with the

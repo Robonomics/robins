@@ -65,9 +65,25 @@ const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Length in bytes of the persisted Ed25519 node secret.
 const SECRET_LEN: usize = 32;
 
-/// Content-based GossipSub message ID shared by gateway and relay.
+/// Domain separator (with trailing zero byte) of the universal Message ID scheme.
+const MESSAGE_ID_DOMAIN: &[u8] = b"sensors.social/msgid/v1\0";
+
+/// Topic-aware GossipSub message ID shared by every participant and topic.
+///
+/// `SHA-256(domain || topic_length || topic || payload)` where `topic_length`
+/// is the UTF-8 byte length of the topic as a big-endian `u32` and `payload`
+/// is the raw message data, never decoded or re-serialized. Edge nodes,
+/// relays, the browser and the connectivity-cloud broadcaster must all use
+/// exactly this encoding so duplicates are suppressed across paths.
 pub(crate) fn message_id(message: &gossipsub::Message) -> gossipsub::MessageId {
-    gossipsub::MessageId::from(Sha256::digest(&message.data).to_vec())
+    let topic = message.topic.as_str().as_bytes();
+    let topic_length = u32::try_from(topic.len()).unwrap_or(u32::MAX);
+    let mut hasher = Sha256::new();
+    hasher.update(MESSAGE_ID_DOMAIN);
+    hasher.update(topic_length.to_be_bytes());
+    hasher.update(topic);
+    hasher.update(&message.data);
+    gossipsub::MessageId::from(hasher.finalize().to_vec())
 }
 
 /// The composed network behaviour: GossipSub plus identify and ping.
@@ -418,7 +434,7 @@ async fn build_swarm(keypair: libp2p::identity::Keypair) -> std::io::Result<Swar
 fn build_behaviour(
     keypair: &libp2p::identity::Keypair,
 ) -> Result<EdgeBehaviour, Box<dyn std::error::Error + Send + Sync>> {
-    // Deduplicate by content across publishers and gateway and relay modes.
+    // Deduplicate by topic and payload across publishers and gateway and relay modes.
     let gossipsub_config = gossipsub::ConfigBuilder::default()
         .validation_mode(gossipsub::ValidationMode::Strict)
         .message_id_fn(message_id)
