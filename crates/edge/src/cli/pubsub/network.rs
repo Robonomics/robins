@@ -34,7 +34,15 @@ pub(crate) const MAX_MESSAGE_SIZE: usize = 256 * 1024;
 type SubscriptionFilter =
     gossipsub::MaxCountSubscriptionFilter<gossipsub::WhitelistSubscriptionFilter>;
 
+/// Default gossipsub subscription-count limit, kept as a floor for small topic sets.
+const MIN_SUBSCRIPTION_LIMIT: usize = 100;
+
+/// Builds the subscription filter for the configured topic set.
+///
+/// The count limits scale with the number of configured topics so that an identically
+/// configured relay can always send its full initial subscription RPC.
 fn subscription_filter(topics: &[String]) -> SubscriptionFilter {
+    let limit = topics.len().max(MIN_SUBSCRIPTION_LIMIT);
     SubscriptionFilter {
         filter: gossipsub::WhitelistSubscriptionFilter(
             topics
@@ -42,7 +50,8 @@ fn subscription_filter(topics: &[String]) -> SubscriptionFilter {
                 .map(|topic| gossipsub::IdentTopic::new(topic).hash())
                 .collect(),
         ),
-        ..Default::default()
+        max_subscribed_topics: limit,
+        max_subscriptions_per_request: limit,
     }
 }
 
@@ -336,5 +345,228 @@ mod tests {
                 .iter()
                 .all(|topic| **topic == gossipsub::IdentTopic::new("allowed").hash()));
         }
+    }
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(10);
+    type Event = SwarmEvent<BehaviourEvent>;
+
+    async fn test_swarm(
+        inbound: u32,
+        ip_limits: (usize, usize),
+        topics: &[String],
+    ) -> Swarm<Behaviour> {
+        swarm(
+            libp2p::identity::Keypair::generate_ed25519(),
+            64,
+            inbound,
+            usize::MAX,
+            ip_limits,
+            None,
+            topics,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn listen(swarm: &mut Swarm<Behaviour>) -> Multiaddr {
+        swarm
+            .listen_on("/ip4/127.0.0.1/tcp/0".parse().unwrap())
+            .unwrap();
+        loop {
+            if let SwarmEvent::NewListenAddr { address, .. } = swarm.select_next_some().await {
+                return address;
+            }
+        }
+    }
+
+    /// Drives `swarm` until `count` events satisfy `matches`, failing the test on timeout.
+    async fn wait_for(
+        swarm: &mut Swarm<Behaviour>,
+        count: usize,
+        what: &str,
+        mut matches: impl FnMut(&Event) -> bool,
+    ) {
+        let mut seen = 0;
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            while seen < count {
+                if matches(&swarm.select_next_some().await) {
+                    seen += 1;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {count} x {what}, saw {seen}"));
+    }
+
+    fn is_incoming(event: &Event) -> bool {
+        matches!(event, SwarmEvent::IncomingConnection { .. })
+    }
+
+    fn is_denied(event: &Event) -> bool {
+        matches!(
+            event,
+            SwarmEvent::IncomingConnectionError {
+                error: libp2p::swarm::ListenError::Denied { .. },
+                ..
+            }
+        )
+    }
+
+    fn is_failed_handshake(event: &Event) -> bool {
+        matches!(event, SwarmEvent::IncomingConnectionError { .. }) && !is_denied(event)
+    }
+
+    fn is_established(event: &Event) -> bool {
+        matches!(event, SwarmEvent::ConnectionEstablished { .. })
+    }
+
+    fn is_closed(event: &Event) -> bool {
+        matches!(event, SwarmEvent::ConnectionClosed { .. })
+    }
+
+    /// Opens a plain TCP connection that never starts the libp2p handshake.
+    async fn raw_connect(address: &Multiaddr) -> tokio::net::TcpStream {
+        let mut parts = address.iter();
+        let (Some(Protocol::Ip4(ip)), Some(Protocol::Tcp(port))) = (parts.next(), parts.next())
+        else {
+            panic!("unexpected listen address {address}");
+        };
+        tokio::net::TcpStream::connect((ip, port)).await.unwrap()
+    }
+
+    /// A background remote relay that dials `address`; dropping it closes its connections.
+    struct Remote(tokio::task::JoinHandle<()>);
+
+    impl Remote {
+        async fn dial(address: &Multiaddr) -> Self {
+            let mut swarm = test_swarm(8, (8, 8), &["test".to_owned()]).await;
+            swarm.dial(address.clone()).unwrap();
+            Self(tokio::spawn(async move {
+                loop {
+                    swarm.select_next_some().await;
+                }
+            }))
+        }
+    }
+
+    impl Drop for Remote {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    #[test]
+    fn subscription_limits_grow_with_configured_topics() {
+        let few = subscription_filter(&["test".to_owned()]);
+        assert_eq!(few.max_subscribed_topics, MIN_SUBSCRIPTION_LIMIT);
+        assert_eq!(few.max_subscriptions_per_request, MIN_SUBSCRIPTION_LIMIT);
+        let topics: Vec<String> = (0..150).map(|i| format!("topic-{i}")).collect();
+        let many = subscription_filter(&topics);
+        assert_eq!(many.max_subscribed_topics, 150);
+        assert_eq!(many.max_subscriptions_per_request, 150);
+    }
+
+    #[tokio::test]
+    async fn relays_with_more_topics_than_default_limit_exchange_subscriptions() {
+        let topics: Vec<String> = (0..150).map(|i| format!("topic-{i}")).collect();
+        let mut local = test_swarm(8, (8, 8), &topics).await;
+        let mut remote = test_swarm(8, (8, 8), &topics).await;
+        for topic in &topics {
+            remote
+                .behaviour_mut()
+                .gossip
+                .subscribe(&gossipsub::IdentTopic::new(topic))
+                .unwrap();
+        }
+        let address = listen(&mut local).await;
+        remote.dial(address).unwrap();
+        let remote = tokio::spawn(async move {
+            loop {
+                remote.select_next_some().await;
+            }
+        });
+        wait_for(&mut local, topics.len(), "Subscribed", |event| {
+            matches!(
+                event,
+                SwarmEvent::Behaviour(BehaviourEvent::Gossip(gossipsub::Event::Subscribed { .. }))
+            )
+        })
+        .await;
+        remote.abort();
+    }
+
+    #[tokio::test]
+    async fn established_inbound_ceiling_recovers_after_disconnect() {
+        let mut local = test_swarm(1, (8, 8), &["test".to_owned()]).await;
+        let address = listen(&mut local).await;
+        let first = Remote::dial(&address).await;
+        wait_for(&mut local, 1, "ConnectionEstablished", is_established).await;
+        let _second = Remote::dial(&address).await;
+        wait_for(&mut local, 1, "denied connection", is_denied).await;
+        assert_eq!(local.behaviour().ip_limits.tracked(), 1);
+
+        drop(first);
+        wait_for(&mut local, 1, "ConnectionClosed", is_closed).await;
+        assert_eq!(local.behaviour().ip_limits.tracked(), 0);
+        let _replacement = Remote::dial(&address).await;
+        wait_for(
+            &mut local,
+            1,
+            "replacement ConnectionEstablished",
+            is_established,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pending_inbound_ceiling_recovers_after_failed_handshakes() {
+        let mut local = test_swarm(2, (8, 8), &["test".to_owned()]).await;
+        let address = listen(&mut local).await;
+        let stalled = vec![raw_connect(&address).await, raw_connect(&address).await];
+        wait_for(&mut local, 2, "pending connection", is_incoming).await;
+        assert_eq!(local.behaviour().ip_limits.tracked(), 2);
+
+        let _rejected = raw_connect(&address).await;
+        wait_for(&mut local, 1, "denied connection", is_denied).await;
+        assert_eq!(local.behaviour().ip_limits.tracked(), 2);
+
+        drop(stalled);
+        wait_for(&mut local, 2, "failed handshake", is_failed_handshake).await;
+        assert_eq!(local.behaviour().ip_limits.tracked(), 0);
+        let _replacement = Remote::dial(&address).await;
+        wait_for(
+            &mut local,
+            1,
+            "replacement ConnectionEstablished",
+            is_established,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn loopback_ip_allowance_recovers_after_handshake_failure_and_disconnect() {
+        let mut local = test_swarm(8, (1, 2), &["test".to_owned()]).await;
+        let address = listen(&mut local).await;
+        let first = raw_connect(&address).await;
+        let second = raw_connect(&address).await;
+        wait_for(&mut local, 2, "pending connection", is_incoming).await;
+
+        let _rejected = raw_connect(&address).await;
+        wait_for(&mut local, 1, "per-IP denial", is_denied).await;
+
+        drop(first);
+        wait_for(&mut local, 1, "failed handshake", is_failed_handshake).await;
+        let remote = Remote::dial(&address).await;
+        wait_for(&mut local, 1, "ConnectionEstablished", is_established).await;
+        assert_eq!(local.behaviour().ip_limits.tracked(), 2);
+
+        let _rejected = raw_connect(&address).await;
+        wait_for(&mut local, 1, "per-IP denial", is_denied).await;
+
+        drop(remote);
+        wait_for(&mut local, 1, "ConnectionClosed", is_closed).await;
+        let _admitted = raw_connect(&address).await;
+        wait_for(&mut local, 1, "admitted connection", is_incoming).await;
+        drop(second);
     }
 }
