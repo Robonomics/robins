@@ -82,14 +82,17 @@ pub(crate) struct Run {
     /// Maximum established inbound connections.
     #[arg(long, default_value_t = 400)]
     pub max_inbound: u32,
-    /// Maximum pending and established inbound connections per transport IP.
-    #[arg(long, default_value_t = 400)]
+    /// Maximum pending and established inbound connections per non-loopback transport IP.
+    #[arg(long, default_value_t = 20)]
     pub max_inbound_per_ip: usize,
+    /// Maximum pending and established inbound connections per loopback transport IP.
+    #[arg(long, default_value_t = 400)]
+    pub max_inbound_per_loopback_ip: usize,
     /// Reject new connections when process RSS exceeds this many bytes.
     #[arg(long, default_value_t = 134_217_728)]
     pub max_memory: usize,
     /// Prometheus HTTP listener address.
-    #[arg(long, default_value = "127.0.0.1:9100")]
+    #[arg(long, default_value = "127.0.0.1:9102")]
     pub metrics: SocketAddr,
     /// Minimum log level.
     #[arg(long, default_value = "info")]

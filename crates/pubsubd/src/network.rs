@@ -27,13 +27,32 @@ use libp2p::{
     Multiaddr, Swarm,
 };
 use prometheus_client::registry::Registry;
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 pub(crate) const MAX_MESSAGE_SIZE: usize = 256 * 1024;
+type SubscriptionFilter =
+    gossipsub::MaxCountSubscriptionFilter<gossipsub::WhitelistSubscriptionFilter>;
+
+fn subscription_filter(topics: &[String]) -> SubscriptionFilter {
+    SubscriptionFilter {
+        filter: gossipsub::WhitelistSubscriptionFilter(
+            topics
+                .iter()
+                .map(|topic| gossipsub::IdentTopic::new(topic).hash())
+                .collect(),
+        ),
+        ..Default::default()
+    }
+}
+
+fn message_id(message: &gossipsub::Message) -> gossipsub::MessageId {
+    gossipsub::MessageId::from(Sha256::digest(&message.data).to_vec())
+}
 
 #[derive(NetworkBehaviour)]
 pub(crate) struct Behaviour {
-    pub gossip: gossipsub::Behaviour,
+    pub gossip: gossipsub::Behaviour<gossipsub::IdentityTransform, SubscriptionFilter>,
     identify: identify::Behaviour,
     ping: ping::Behaviour,
     limits: connection_limits::Behaviour,
@@ -46,9 +65,9 @@ pub(crate) async fn swarm(
     max: u32,
     inbound: u32,
     max_memory: usize,
-    max_inbound_per_ip: usize,
+    inbound_ip_limits: (usize, usize),
     registry: Option<&mut Registry>,
-    topic_count: usize,
+    topics: &[String],
 ) -> Result<Swarm<Behaviour>> {
     let swarm = libp2p::SwarmBuilder::with_existing_identity(key)
         .with_tokio()
@@ -64,10 +83,12 @@ pub(crate) async fn swarm(
             let config = gossipsub::ConfigBuilder::default()
                 .max_transmit_size(MAX_MESSAGE_SIZE)
                 .validation_mode(gossipsub::ValidationMode::Strict)
+                .message_id_fn(message_id)
                 .build()?;
-            let mut gossip = gossipsub::Behaviour::new(
+            let mut gossip = gossipsub::Behaviour::new_with_subscription_filter(
                 gossipsub::MessageAuthenticity::Signed(key.clone()),
                 config,
+                subscription_filter(topics),
             )?;
             let mut score = gossipsub::PeerScoreParams::default();
             // Proxied browsers all appear to originate at nginx's loopback IP.
@@ -82,7 +103,7 @@ pub(crate) async fn swarm(
                 gossip = gossip.with_metrics(
                     registry.sub_registry_with_prefix("pubsubd_gossipsub"),
                     gossipsub::MetricsConfig {
-                        max_topics: topic_count,
+                        max_topics: topics.len(),
                         max_never_subscribed_topics: 0,
                         ..Default::default()
                     },
@@ -104,7 +125,7 @@ pub(crate) async fn swarm(
                         .with_max_established_per_peer(Some(2)),
                 ),
                 memory: memory_connection_limits::Behaviour::with_max_bytes(max_memory),
-                ip_limits: InboundIpLimit::new(max_inbound_per_ip),
+                ip_limits: InboundIpLimit::new(inbound_ip_limits.0, inbound_ip_limits.1),
             })
         })
         .map_err(|e| anyhow::anyhow!("{e}"))?
@@ -153,9 +174,9 @@ pub(crate) async fn run(args: Run) -> Result<()> {
         args.max_connections,
         args.max_inbound,
         args.max_memory,
-        args.max_inbound_per_ip,
+        (args.max_inbound_per_ip, args.max_inbound_per_loopback_ip),
         Some(&mut registry),
-        args.topic.len(),
+        &args.topic,
     )
     .await?;
     for topic in args.topic {
@@ -210,6 +231,7 @@ pub(crate) async fn run(args: Run) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gossipsub::TopicSubscriptionFilter;
 
     #[test]
     fn websocket_listener_must_be_loopback() {
@@ -218,5 +240,97 @@ mod tests {
         assert!(validate_listen(&"/ip4/0.0.0.0/tcp/4002/ws".parse().unwrap()).is_err());
         assert!(validate_listen(&"/ip4/127.0.0.1/tcp/4002/wss".parse().unwrap()).is_err());
         assert!(validate_listen(&"/ip4/0.0.0.0/tcp/4001".parse().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn subscriptions_are_limited_to_configured_topics() {
+        let mut filter = subscription_filter(&["test".to_owned(), "other".to_owned()]);
+        assert!(filter.can_subscribe(&gossipsub::IdentTopic::new("test").hash()));
+        assert!(filter.can_subscribe(&gossipsub::IdentTopic::new("other").hash()));
+        assert!(!filter.can_subscribe(&gossipsub::IdentTopic::new("unrelated").hash()));
+        assert!(!filter.can_subscribe(&gossipsub::IdentTopic::new("x".repeat(100_000)).hash()));
+    }
+
+    #[test]
+    fn message_ids_match_edge_payload_sha256() {
+        let message = gossipsub::Message {
+            source: None,
+            data: b"abc".to_vec(),
+            sequence_number: None,
+            topic: gossipsub::IdentTopic::new("test").hash(),
+        };
+        assert_eq!(
+            message_id(&message),
+            gossipsub::MessageId::from(vec![
+                0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+                0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+                0xf2, 0x00, 0x15, 0xad,
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn ignores_unconfigured_remote_subscriptions() {
+        let allowed = vec!["allowed".to_owned()];
+        let remote_topics = vec!["allowed".to_owned(), "x".repeat(10_000)];
+        let mut local = swarm(
+            libp2p::identity::Keypair::generate_ed25519(),
+            16,
+            8,
+            usize::MAX,
+            (8, 8),
+            None,
+            &allowed,
+        )
+        .await
+        .unwrap();
+        let mut remote = swarm(
+            libp2p::identity::Keypair::generate_ed25519(),
+            16,
+            8,
+            usize::MAX,
+            (8, 8),
+            None,
+            &remote_topics,
+        )
+        .await
+        .unwrap();
+        for topic in &remote_topics {
+            remote
+                .behaviour_mut()
+                .gossip
+                .subscribe(&gossipsub::IdentTopic::new(topic))
+                .unwrap();
+        }
+        local
+            .listen_on("/ip4/127.0.0.1/tcp/0".parse().unwrap())
+            .unwrap();
+        let address = loop {
+            if let SwarmEvent::NewListenAddr { address, .. } = local.select_next_some().await {
+                break address;
+            }
+        };
+        remote.dial(address).unwrap();
+        let deadline = tokio::time::sleep(Duration::from_secs(3));
+        tokio::pin!(deadline);
+        let mut saw_allowed = false;
+        loop {
+            tokio::select! {
+                _ = &mut deadline => break,
+                event = local.select_next_some() => {
+                    if let SwarmEvent::Behaviour(BehaviourEvent::Gossip(gossipsub::Event::Subscribed { topic, .. })) = event {
+                        assert_eq!(topic, gossipsub::IdentTopic::new("allowed").hash());
+                        saw_allowed = true;
+                    }
+                },
+                _ = remote.select_next_some() => {}
+            }
+        }
+        assert!(saw_allowed);
+        for (_, topics) in local.behaviour().gossip.all_peers() {
+            assert!(topics
+                .iter()
+                .all(|topic| **topic == gossipsub::IdentTopic::new("allowed").hash()));
+        }
     }
 }

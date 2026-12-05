@@ -35,13 +35,15 @@ use std::{
 
 pub(crate) struct InboundIpLimit {
     max: usize,
+    max_loopback: usize,
     connections: HashMap<ConnectionId, IpAddr>,
 }
 
 impl InboundIpLimit {
-    pub fn new(max: usize) -> Self {
+    pub fn new(max: usize, max_loopback: usize) -> Self {
         Self {
             max,
+            max_loopback,
             connections: HashMap::new(),
         }
     }
@@ -68,7 +70,11 @@ impl InboundIpLimit {
             .values()
             .filter(|existing| **existing == ip)
             .count()
-            >= self.max
+            >= if ip.is_loopback() {
+                self.max_loopback
+            } else {
+                self.max
+            }
         {
             return Err(ConnectionDenied::new(std::io::Error::other(
                 "inbound per-IP connection limit exceeded",
@@ -145,7 +151,7 @@ mod tests {
 
     #[test]
     fn counts_pending_connections_and_normalizes_mapped_addresses() {
-        let mut limit = InboundIpLimit::new(1);
+        let mut limit = InboundIpLimit::new(1, 2);
         let first = ConnectionId::new_unchecked(1);
         let second = ConnectionId::new_unchecked(2);
         limit
@@ -158,5 +164,40 @@ mod tests {
         assert!(limit
             .reserve(second, &"/ip4/192.0.2.1/tcp/43".parse().unwrap())
             .is_ok());
+    }
+
+    #[test]
+    fn loopback_has_a_separate_allowance() {
+        let mut limit = InboundIpLimit::new(1, 2);
+        limit
+            .reserve(
+                ConnectionId::new_unchecked(1),
+                &"/ip4/127.0.0.1/tcp/1".parse().unwrap(),
+            )
+            .unwrap();
+        limit
+            .reserve(
+                ConnectionId::new_unchecked(2),
+                &"/ip6/::ffff:127.0.0.1/tcp/2".parse().unwrap(),
+            )
+            .unwrap();
+        assert!(limit
+            .reserve(
+                ConnectionId::new_unchecked(3),
+                &"/ip4/127.0.0.1/tcp/3".parse().unwrap()
+            )
+            .is_err());
+        limit
+            .reserve(
+                ConnectionId::new_unchecked(4),
+                &"/ip4/192.0.2.1/tcp/1".parse().unwrap(),
+            )
+            .unwrap();
+        assert!(limit
+            .reserve(
+                ConnectionId::new_unchecked(5),
+                &"/ip4/192.0.2.1/tcp/2".parse().unwrap()
+            )
+            .is_err());
     }
 }

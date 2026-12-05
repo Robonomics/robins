@@ -39,14 +39,21 @@ Replace `PEER_ID` with the actual peer ID. Repeat `--listen`, `--topic`, and
 and bootstrap to one another. Bootstrap addresses must end in `/p2p/PEER_ID`.
 The node retries disconnected bootstrap peers every 15 seconds. TCP and WS
 use Noise and Yamux. Only loopback WS listeners are accepted; the server does
-not load TLS certificates.
+not load TLS certificates. Remote subscription topics are restricted to the
+configured topics. Message IDs are SHA-256 hashes of payload bytes, matching
+`edge`; identical payloads are deduplicated even across topics. Peers on the
+same gossipsub network should use the same message-ID scheme.
 
-`--max-connections`, `--max-inbound`, `--max-inbound-per-ip`, and
+`--max-connections`, `--max-inbound`, `--max-inbound-per-ip`,
+`--max-inbound-per-loopback-ip`, and
 `--max-memory` limit connections. The memory setting is an RSS threshold for
 admitting new connections, not a hard memory cap. The default 256 KiB
 gossipsub frame limit has not been validated against production CPS payloads.
 When nginx proxies WS, the per-IP limit sees nginx's loopback address, not the
-browser's IP. Enforce browser-IP limits in nginx or at the network edge. The
+browser's IP. The default per-IP limits are 20 for non-loopback and 400 for
+loopback, both subject to the overall inbound limit of 400. Enforce browser-IP
+limits in nginx or at the network edge; local processes can also consume the
+loopback allowance. The
 gossipsub IP-colocation scoring penalty exempts loopback for the same reason.
 
 `watch`, `publish`, and `peers` require a remote `--peer` and a single `--topic`;
@@ -55,7 +62,9 @@ seconds by default. `watch --json` outputs JSON Lines with base64 payloads.
 Non-JSON watch output adds a newline after each raw payload. `publish` reads
 stdin or `--file`; a successful publish means the message was queued, not
 that recipients acknowledged delivery. `peers` reports directly connected
-subscribers, not the remote relay's other peers. Run `pubsubd COMMAND --help`
+subscribers after a one-second discovery period following connection, not the
+remote relay's other peers. A connected peer with no observed subscription
+produces an empty list. Run `pubsubd COMMAND --help`
 for options and examples.
 
 ## WSS and browser configuration
@@ -92,7 +101,7 @@ Do not treat the current Rust-only integration tests as browser validation.
 
 ## Metrics and packaging
 
-`--metrics` defaults to `127.0.0.1:9100`; `GET /metrics` exposes
+`--metrics` defaults to `127.0.0.1:9102`; `GET /metrics` exposes
 `pubsubd_process_resident_memory_bytes`, `pubsubd_connections` by transport,
 and bounded-topic `pubsubd_gossipsub_*` metrics from libp2p. Only configured
 topics are tracked. The libp2p metrics include message counts and bytes,

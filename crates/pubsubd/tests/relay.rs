@@ -93,6 +93,20 @@ fn cli_identity_and_failures() {
         .output()
         .unwrap();
     assert!(!output.status.success());
+    let output = Command::new(BIN)
+        .args([
+            "peers",
+            "--topic",
+            "test",
+            "--peer",
+            &address,
+            "--timeout",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("connection failed"));
 }
 
 #[test]
@@ -158,6 +172,19 @@ fn publish_reaches_remote_watcher_without_changing_bytes() {
     );
     let peer_list: Vec<String> = serde_json::from_slice(&peers.stdout).unwrap();
     assert_eq!(peer_list, vec![id]);
+    let unrelated = Command::new(BIN)
+        .args(["peers", "--topic", "unrelated", "--peer", &peer, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        unrelated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unrelated.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Vec<String>>(&unrelated.stdout).unwrap(),
+        Vec::<String>::new()
+    );
     let watcher = Command::new(BIN)
         .args([
             "watch",

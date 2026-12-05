@@ -47,9 +47,9 @@ async fn client(topic: &str, peer: Multiaddr) -> Result<Swarm<Behaviour>> {
         16,
         8,
         usize::MAX,
-        8,
+        (8, 8),
         None,
-        0,
+        &[topic.to_owned()],
     )
     .await?;
     swarm
@@ -83,18 +83,7 @@ pub(crate) async fn watch(args: Watch) -> Result<()> {
                     output.write_all(&message.data)?;
                 }
                 writeln!(output)?;
-                let (sender, receiver) = tokio::sync::oneshot::channel();
-                std::thread::Builder::new()
-                    .name("pubsubd-output".into())
-                    .spawn(move || {
-                        let result = (|| -> std::io::Result<()> {
-                            let mut out = std::io::stdout().lock();
-                            out.write_all(&output)?;
-                            out.flush()
-                        })();
-                        drop(sender.send(result));
-                    })?;
-                receiver.await??;
+                write_output(output).await?;
                 received += 1;
                 if received == args.count {
                     return Ok(());
@@ -106,6 +95,22 @@ pub(crate) async fn watch(args: Watch) -> Result<()> {
             _ => {}
         }
     }
+}
+
+async fn write_output(output: Vec<u8>) -> Result<()> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("pubsubd-output".into())
+        .spawn(move || {
+            let result = (|| -> std::io::Result<()> {
+                let mut out = std::io::stdout().lock();
+                out.write_all(&output)?;
+                out.flush()
+            })();
+            drop(sender.send(result));
+        })?;
+    receiver.await??;
+    Ok(())
 }
 
 pub(crate) async fn publish(args: Publish) -> Result<()> {
@@ -175,12 +180,11 @@ fn read_input_sync(path: &Path) -> Result<Vec<u8>> {
 pub(crate) async fn peers(args: Peers) -> Result<()> {
     let mut swarm = client(&args.topic, args.peer).await?;
     let hash = gossipsub::IdentTopic::new(args.topic).hash();
+    // Allow time for the connected peer's initial subscription RPC to arrive.
+    let mut discovery = None;
     loop {
-        match swarm.select_next_some().await {
-            SwarmEvent::Behaviour(BehaviourEvent::Gossip(gossipsub::Event::Subscribed {
-                topic,
-                ..
-            })) if topic == hash => {
+        tokio::select! {
+            _ = async { discovery.as_mut().unwrap().await }, if discovery.is_some() => {
                 let peers: Vec<String> = swarm
                     .behaviour()
                     .gossip
@@ -188,19 +192,26 @@ pub(crate) async fn peers(args: Peers) -> Result<()> {
                     .filter(|(_, topics)| topics.contains(&&hash))
                     .map(|(peer, _)| peer.to_string())
                     .collect();
+                let mut output = Vec::new();
                 if args.json {
-                    println!("{}", serde_json::to_string(&peers)?);
+                    serde_json::to_writer(&mut output, &peers)?;
+                    writeln!(output)?;
                 } else {
                     for peer in peers {
-                        println!("{peer}");
+                        writeln!(output, "{peer}")?;
                     }
                 }
+                write_output(output).await?;
                 return Ok(());
             }
-            SwarmEvent::OutgoingConnectionError { error, .. } => {
-                bail!("connection failed: {error}")
+            event = swarm.select_next_some() => match event {
+                SwarmEvent::ConnectionEstablished { .. } if discovery.is_none() => {
+                    discovery = Some(Box::pin(tokio::time::sleep(Duration::from_secs(1))));
+                }
+                SwarmEvent::OutgoingConnectionError { error, .. } => bail!("connection failed: {error}"),
+                SwarmEvent::ConnectionClosed { cause, .. } => bail!("connection closed: {cause:?}"),
+                _ => {}
             }
-            _ => {}
         }
     }
 }
