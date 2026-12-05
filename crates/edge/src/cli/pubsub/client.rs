@@ -17,7 +17,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 //! Finite remote gossipsub client operations.
 
-use crate::{
+use super::{
     cli::{Peers, Publish, Watch},
     network::{self, Behaviour, BehaviourEvent, MAX_MESSAGE_SIZE},
 };
@@ -100,7 +100,7 @@ pub(crate) async fn watch(args: Watch) -> Result<()> {
 async fn write_output(output: Vec<u8>) -> Result<()> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
-        .name("pubsubd-output".into())
+        .name("edge-pubsub-output".into())
         .spawn(move || {
             let result = (|| -> std::io::Result<()> {
                 let mut out = std::io::stdout().lock();
@@ -152,7 +152,7 @@ async fn read_input(path: PathBuf) -> Result<Vec<u8>> {
     // open indefinitely; Tokio's blocking pool waits for such reads on shutdown.
     let (sender, receiver) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
-        .name("pubsubd-input".into())
+        .name("edge-pubsub-input".into())
         .spawn(move || {
             let result = read_input_sync(&path);
             drop(sender.send(result));
@@ -193,11 +193,11 @@ pub(crate) async fn peers(args: Peers) -> Result<()> {
                     .map(|(peer, _)| peer.to_string())
                     .collect();
                 let mut output = Vec::new();
-                if args.json {
-                    serde_json::to_writer(&mut output, &peers)?;
-                    writeln!(output)?;
-                } else {
-                    for peer in peers {
+                for peer in peers {
+                    if args.json {
+                        serde_json::to_writer(&mut output, &serde_json::json!({ "peer": peer }))?;
+                        writeln!(output)?;
+                    } else {
                         writeln!(output, "{peer}")?;
                     }
                 }
@@ -238,5 +238,12 @@ mod tests {
             STANDARD.decode(json["data"].as_str().unwrap()).unwrap(),
             [0, 255, 10]
         );
+    }
+
+    #[test]
+    fn input_larger_than_message_limit_is_rejected() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), vec![0; MAX_MESSAGE_SIZE + 1]).unwrap();
+        assert!(read_input_sync(file.path()).is_err());
     }
 }

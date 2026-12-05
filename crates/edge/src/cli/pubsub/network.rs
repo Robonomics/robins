@@ -17,7 +17,8 @@
 ///////////////////////////////////////////////////////////////////////////////
 //! Swarm construction, listener policy, and the long-running relay.
 
-use crate::{cli::Run, limits::InboundIpLimit, metrics};
+use super::{cli::Run, identity, limits::InboundIpLimit, metrics};
+use crate::p2p::message_id;
 use anyhow::{bail, Context, Result};
 use futures::StreamExt;
 use libp2p::multiaddr::Protocol;
@@ -27,7 +28,6 @@ use libp2p::{
     Multiaddr, Swarm,
 };
 use prometheus_client::registry::Registry;
-use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 pub(crate) const MAX_MESSAGE_SIZE: usize = 256 * 1024;
@@ -44,10 +44,6 @@ fn subscription_filter(topics: &[String]) -> SubscriptionFilter {
         ),
         ..Default::default()
     }
-}
-
-fn message_id(message: &gossipsub::Message) -> gossipsub::MessageId {
-    gossipsub::MessageId::from(Sha256::digest(&message.data).to_vec())
 }
 
 #[derive(NetworkBehaviour)]
@@ -101,7 +97,7 @@ pub(crate) async fn swarm(
             gossip.with_peer_score(score, gossipsub::PeerScoreThresholds::default())?;
             if let Some(registry) = registry {
                 gossip = gossip.with_metrics(
-                    registry.sub_registry_with_prefix("pubsubd_gossipsub"),
+                    registry.sub_registry_with_prefix("edge_pubsub_gossipsub"),
                     gossipsub::MetricsConfig {
                         max_topics: topics.len(),
                         max_never_subscribed_topics: 0,
@@ -112,7 +108,7 @@ pub(crate) async fn swarm(
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(Behaviour {
                 gossip,
                 identify: identify::Behaviour::new(identify::Config::new(
-                    "/pubsubd/1.0.0".into(),
+                    "/edge/pubsub/1.0.0".into(),
                     key.public(),
                 )),
                 ping: ping::Behaviour::default(),
@@ -145,6 +141,12 @@ fn validate_listen(address: &Multiaddr) -> Result<()> {
 }
 
 pub(crate) async fn run(args: Run) -> Result<()> {
+    let mut topics = std::collections::HashSet::new();
+    for topic in &args.topic {
+        if topic.is_empty() || !topics.insert(topic) {
+            bail!("topics must be nonempty and unique: {topic:?}");
+        }
+    }
     for address in &args.listen {
         validate_listen(address)?;
     }
@@ -155,16 +157,15 @@ pub(crate) async fn run(args: Run) -> Result<()> {
             _ => bail!("bootstrap address must end in /p2p/<peer-id>: {address}"),
         }
     }
-    let key = match pubsubd::identity::load(&args.identity) {
+    let key = match identity::load(&args.identity) {
         Ok(key) => key,
-        Err(err) if !args.identity.exists() => {
-            pubsubd::identity::generate(&args.identity, false)
-                .with_context(|| format!("creating identity after {err}"))?
-        }
+        Err(err) if !args.identity.exists() => identity::generate(&args.identity, false)
+            .with_context(|| format!("creating identity after {err}"))?,
         Err(err) => return Err(err),
     };
     let mut registry = Registry::default();
     let connection_metrics = metrics::Connections::register(&mut registry);
+    let rejected_connections = metrics::register_rejected_connections(&mut registry);
     let rss = metrics::register_rss(&mut registry);
     let listener = tokio::net::TcpListener::bind(args.metrics)
         .await
@@ -221,7 +222,10 @@ pub(crate) async fn run(args: Run) -> Result<()> {
                 SwarmEvent::ListenerError { error, .. } => tracing::error!("Listener error: {error}"),
                 SwarmEvent::ListenerClosed { reason, .. } => bail!("Listener closed: {reason:?}"),
                 SwarmEvent::OutgoingConnectionError { error, .. } => tracing::warn!("Bootstrap connection failed: {error}"),
-                SwarmEvent::IncomingConnectionError { error, .. } => tracing::warn!("Incoming connection failed: {error}"),
+                SwarmEvent::IncomingConnectionError { error, .. } => {
+                    rejected_connections.inc();
+                    tracing::warn!("Incoming connection failed: {error}");
+                },
                 _ => {}
             }
         }

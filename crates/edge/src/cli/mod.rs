@@ -39,6 +39,7 @@ mod envelope;
 mod format;
 mod key;
 mod message;
+mod pubsub;
 mod sensor;
 
 use clap::{Parser, Subcommand};
@@ -84,8 +85,8 @@ pub(crate) type CliResult = Result<(), CliError>;
 
 /// Robonomics Edge Gateway — Connectivity Protocol ingress for edge devices.
 #[derive(Debug, Parser)]
-#[command(name = "edge", version, about, long_about = None)]
-#[command(before_help = r#"
+#[command(name = "edge", version, about, long_about = None, before_help = concat!("edge ", env!("CARGO_PKG_VERSION")))]
+#[command(after_help = r#"
 ╔══════════════════════════════════════════════════════╗
 ║                                                      ║
 ║          ███████╗██████╗  ██████╗ ███████╗           ║
@@ -119,6 +120,12 @@ struct Cli {
 /// Top-level command tree.
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Run a GossipSub relay or diagnostic client.
+    #[command(
+        subcommand,
+        after_help = "Examples:\n  edge pubsub relay --listen /ip4/127.0.0.1/tcp/4001 --topic example --identity ./key\n  edge pubsub keygen --out ./key\n\nRun edge pubsub COMMAND --help for input/output formats and options.\nExit codes: 0 success, 1 runtime error, 2 invalid arguments."
+    )]
+    Pubsub(pubsub::Command),
     /// Run the long-running gateway daemon [ALIAS: g].
     #[command(alias = "g", after_help = gateway_after_help())]
     Gateway {
@@ -153,7 +160,9 @@ enum Command {
 /// [`CliError`] to the process [`ExitCode`].
 pub fn run() -> ExitCode {
     let cli = Cli::parse();
-    init_logging(&cli);
+    if !matches!(cli.command, Command::Pubsub(_)) {
+        init_logging(&cli);
+    }
     if cli.no_color {
         // Also disables `colored` output on stdout (used by `edge envelope`
         // and `edge message`'s human-readable `text` rendering), not just
@@ -162,6 +171,7 @@ pub fn run() -> ExitCode {
     }
 
     let result = match cli.command {
+        Command::Pubsub(cmd) => pubsub::run(cmd, if cli.quiet { "error" } else { &cli.log_level }),
         Command::Gateway { config } => run_gateway(config),
         Command::Sensor(cmd) => sensor::run(cmd),
         Command::Envelope(args) => envelope::run(args),

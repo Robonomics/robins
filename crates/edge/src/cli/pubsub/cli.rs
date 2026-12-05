@@ -17,32 +17,29 @@
 ///////////////////////////////////////////////////////////////////////////////
 //! Command-line argument definitions.
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Subcommand};
 use libp2p::Multiaddr;
 use std::{net::SocketAddr, path::PathBuf};
 
-const DEFAULT_IDENTITY: &str = "/var/lib/pubsubd/key";
+const DEFAULT_IDENTITY: &str = "/var/lib/edge-pubsub/key";
 
-#[derive(Parser)]
-#[command(name = "pubsubd", version, before_help = concat!("pubsubd ", env!("CARGO_PKG_VERSION")), about = "Gossipsub relay and diagnostic client", after_help = "Run `pubsubd COMMAND --help` for command options and examples.\nNetwork commands require a remote --peer; errors and timeouts exit non-zero.")]
-pub(crate) struct Cli {
-    #[command(subcommand)]
-    pub command: Command,
-}
-
-#[derive(Subcommand)]
+#[derive(Debug, Subcommand)]
 pub(crate) enum Command {
     /// Run a relay until interrupted.
-    Run(Run),
+    Relay(Run),
     /// Print the Peer ID associated with an existing identity file.
-    #[command(after_help = "Example: pubsubd id --identity /var/lib/pubsubd/key")]
+    #[command(
+        after_help = "Example: edge pubsub id --identity /var/lib/edge-pubsub/key\nPrints the Peer ID. A key file contains no listen addresses. Errors exit non-zero."
+    )]
     Id {
         /// Existing Ed25519 identity file.
         #[arg(long, default_value = DEFAULT_IDENTITY)]
         identity: PathBuf,
     },
     /// Generate an Ed25519 identity file.
-    #[command(after_help = "Example: pubsubd keygen --out /var/lib/pubsubd/key")]
+    #[command(
+        after_help = "Example: edge pubsub keygen --out /var/lib/edge-pubsub/key\nPrints the Peer ID. Errors exit non-zero."
+    )]
     Keygen {
         /// Destination path; its parent directory must already exist.
         #[arg(long)]
@@ -59,9 +56,9 @@ pub(crate) enum Command {
     Peers(Peers),
 }
 
-#[derive(Args)]
+#[derive(Debug, Args)]
 #[command(
-    after_help = "Example:\n  pubsubd run --listen /ip4/0.0.0.0/tcp/4001 --listen /ip4/127.0.0.1/tcp/4002/ws --topic airalab.lighthouse.5.robonomics.eth --topic another.topic --identity /var/lib/pubsubd/key --bootstrap /dns4/peer.example/tcp/4001/p2p/PEER_ID\n\nExit non-zero on startup or listener failure."
+    after_help = "Example:\n  edge pubsub relay --listen /ip4/0.0.0.0/tcp/4001 --listen /ip4/127.0.0.1/tcp/4002/ws --topic airalab.lighthouse.5.robonomics.eth --topic another.topic --identity /var/lib/edge-pubsub/key --bootstrap /dns4/peer.example/tcp/4001/p2p/PEER_ID\n\nExit non-zero on startup or listener failure."
 )]
 pub(crate) struct Run {
     /// Listen multiaddr; repeat to listen on multiple transports.
@@ -94,14 +91,11 @@ pub(crate) struct Run {
     /// Prometheus HTTP listener address.
     #[arg(long, default_value = "127.0.0.1:9102")]
     pub metrics: SocketAddr,
-    /// Minimum log level.
-    #[arg(long, default_value = "info")]
-    pub log_level: String,
 }
 
-#[derive(Args)]
+#[derive(Debug, Args)]
 #[command(
-    after_help = "Examples:\n  pubsubd watch --topic example --peer /dns4/1.pubsub.sensors.social/tcp/443/wss/p2p/PEER_ID --count 1 --timeout 10\n  pubsubd watch --topic example --peer /ip4/127.0.0.1/tcp/4001/p2p/PEER_ID --json\n\nJSON Lines contain topic, from, seqno, received_at and base64 data. Non-JSON output writes payload bytes followed by a newline. Errors or timeouts exit non-zero."
+    after_help = "Examples:\n  edge pubsub watch --topic example --peer /dns4/1.pubsub.sensors.social/tcp/443/wss/p2p/PEER_ID --count 1 --timeout 10\n  edge pubsub watch --topic example --peer /ip4/127.0.0.1/tcp/4001/p2p/PEER_ID --json\n\nJSON Lines contain topic, from, seqno, received_at and base64 data. Non-JSON output writes payload bytes followed by a newline. Errors or timeouts exit non-zero."
 )]
 pub(crate) struct Watch {
     /// Exact topic name.
@@ -121,9 +115,9 @@ pub(crate) struct Watch {
     pub timeout: u64,
 }
 
-#[derive(Args)]
+#[derive(Debug, Args)]
 #[command(
-    after_help = "Examples:\n  printf hello | pubsubd publish --topic example --peer /ip4/127.0.0.1/tcp/4001/p2p/PEER_ID\n  pubsubd publish --topic example --peer /ip4/127.0.0.1/tcp/4001/p2p/PEER_ID --file ./message.json\n\nReads bytes unchanged; a successful publish queues the message and does not guarantee delivery. Errors or timeouts exit non-zero."
+    after_help = "Examples:\n  printf hello | edge pubsub publish --topic example --peer /ip4/127.0.0.1/tcp/4001/p2p/PEER_ID\n  edge pubsub publish --topic example --peer /ip4/127.0.0.1/tcp/4001/p2p/PEER_ID --file ./message.json\n\nReads bytes unchanged; a successful publish queues the message and does not guarantee delivery. Errors or timeouts exit non-zero."
 )]
 pub(crate) struct Publish {
     /// Exact topic name.
@@ -140,9 +134,9 @@ pub(crate) struct Publish {
     pub timeout: u64,
 }
 
-#[derive(Args)]
+#[derive(Debug, Args)]
 #[command(
-    after_help = "Example: pubsubd peers --topic example --peer /ip4/127.0.0.1/tcp/4001/p2p/PEER_ID --json\n\nLists the directly connected peer's subscription, not the remote node's other peers. Errors or timeouts exit non-zero."
+    after_help = "Example: edge pubsub peers --topic example --peer /ip4/127.0.0.1/tcp/4001/p2p/PEER_ID --json\n\nLists the directly connected peer's subscription, not the remote node's other peers. JSON Lines contain a peer field; no subscribers produce no output. Errors or timeouts exit non-zero."
 )]
 pub(crate) struct Peers {
     /// Exact topic name.
@@ -151,7 +145,7 @@ pub(crate) struct Peers {
     /// Remote TCP, WS or WSS libp2p multiaddr.
     #[arg(long)]
     pub peer: Multiaddr,
-    /// Emit a JSON array of Peer IDs.
+    /// Emit JSON Lines objects containing a peer field.
     #[arg(long)]
     pub json: bool,
     /// Maximum operation time in seconds.

@@ -1,6 +1,6 @@
-# pubsubd
+# edge pubsub
 
-`pubsubd` is an experimental Unix gossipsub relay. It uses Rust libp2p
+`edge pubsub relay` is an experimental Unix gossipsub relay. It uses Rust libp2p
 0.57.1 and does not provide IPFS storage, DHT, or the Kubo HTTP API. Messages
 are forwarded as bytes without application-level signature verification or
 durable storage.
@@ -14,7 +14,7 @@ current per-IP limit applies to inbound transport IPs, not outbound connections.
 ## Running
 
 Create a protected state directory owned by the daemon user. The default
-identity is `/var/lib/pubsubd/key`; `run` generates an Ed25519 key if absent.
+identity is `/var/lib/edge-pubsub/key`; `relay` generates an Ed25519 key if absent.
 The key uses libp2p's protobuf private-key encoding and mode `0600`. Existing
 keys with other permissions, symlinks, and non-Ed25519 keys are rejected.
 Back up the key securely: replacing it changes the Peer ID and requires
@@ -22,15 +22,15 @@ updating every bootstrap address. `id` requires an existing key. `keygen`
 refuses replacement unless `--force` is specified.
 
 ```sh
-pubsubd keygen --out /var/lib/pubsubd/key
-pubsubd id --identity /var/lib/pubsubd/key
-pubsubd run \
+edge pubsub keygen --out /var/lib/edge-pubsub/key
+edge pubsub id --identity /var/lib/edge-pubsub/key
+edge pubsub relay \
   --listen /ip4/0.0.0.0/tcp/4001 \
   --listen /ip4/127.0.0.1/tcp/4002/ws \
   --topic airalab.lighthouse.5.robonomics.eth \
   --topic sensors.social/v1 \
   --topic sensors.social/v1/staging \
-  --identity /var/lib/pubsubd/key \
+  --identity /var/lib/edge-pubsub/key \
   --bootstrap /dns4/peer.example/tcp/4001/p2p/PEER_ID
 ```
 
@@ -40,9 +40,10 @@ and bootstrap to one another. Bootstrap addresses must end in `/p2p/PEER_ID`.
 The node retries disconnected bootstrap peers every 15 seconds. TCP and WS
 use Noise and Yamux. Only loopback WS listeners are accepted; the server does
 not load TLS certificates. Remote subscription topics are restricted to the
-configured topics. Message IDs are SHA-256 hashes of payload bytes, matching
-`edge`; identical payloads are deduplicated even across topics. Peers on the
-same gossipsub network should use the same message-ID scheme.
+configured topics; duplicate or empty topics are rejected. Message IDs are raw
+SHA-256 hashes of payload bytes, matching the edge gateway; identical payloads
+are deduplicated even across topics. Peers on the same gossipsub network should
+use the same message-ID scheme.
 
 `--max-connections`, `--max-inbound`, `--max-inbound-per-ip`,
 `--max-inbound-per-loopback-ip`, and
@@ -55,6 +56,9 @@ loopback, both subject to the overall inbound limit of 400. Enforce browser-IP
 limits in nginx or at the network edge; local processes can also consume the
 loopback allowance. The
 gossipsub IP-colocation scoring penalty exempts loopback for the same reason.
+Forwarded headers are never used for admission decisions. If another proxy is
+placed in front of nginx, configure nginx's real-IP module to trust only that
+proxy's explicit addresses before applying browser-IP limits.
 
 `watch`, `publish`, and `peers` require a remote `--peer` and a single `--topic`;
 they do not start a relay or discover a default peer. They time out after 10
@@ -64,7 +68,8 @@ stdin or `--file`; a successful publish means the message was queued, not
 that recipients acknowledged delivery. `peers` reports directly connected
 subscribers after a one-second discovery period following connection, not the
 remote relay's other peers. A connected peer with no observed subscription
-produces an empty list. Run `pubsubd COMMAND --help`
+produces no output. `peers --json` emits one JSON object per line with a
+`peer` field. Run `edge pubsub COMMAND --help`
 for options and examples.
 
 ## WSS and browser configuration
@@ -82,7 +87,7 @@ location / {
 }
 ```
 
-Manage WSS certificates and renewal in nginx, not pubsubd. Open the public TCP
+Manage WSS certificates and renewal in nginx, not edge. Open the public TCP
 port only when server peers need it; do not expose port 4002. Configure DNS AAAA
 records only when the corresponding IPv6 listener and firewall work.
 
@@ -95,6 +100,20 @@ circuit relay, but not WebTransport. A new WSS address has the form
 redeploy it when the host or Peer ID changes. No frontend configuration has
 been changed in this repository.
 
+**Message-ID incompatibility:** the current frontend does not configure
+`msgIdFn`. Its js-libp2p gossipsub 10.1.1 defaults to StrictSign and IDs
+derived from the binary publisher Peer ID followed by the eight-byte big-endian
+sequence number, not the raw SHA-256 payload digest used by edge. Configure
+the browser's `msgIdFn` to return that digest before relying on gossip
+interoperability, and test peer scoring and actual WSS exchange end to end.
+
+The [connectivity-cloud broadcaster](https://github.com/PinoutLimited/connectivity-cloud/blob/3b6ce957b67e2dcd919e6fd04cbedd4585d62809/services/pubsub-broadcaster/src/libp2p-node.ts)
+also leaves `msgIdFn` at its default. Its gossipsub 14.1.2 StrictSign default
+uses the protobuf-encoded public key followed by the eight-byte big-endian
+sequence number, not the edge payload hash. It likewise needs alignment before
+deployment. Its code defaults to topic `sensors.social/v1` (despite a different
+default stated in its README), which is included in the example systemd unit.
+
 For rollout, first add a fourth node alongside all existing entries; confirm
 traffic and browser compatibility before retiring old nodes one at a time.
 Do not treat the current Rust-only integration tests as browser validation.
@@ -102,23 +121,27 @@ Do not treat the current Rust-only integration tests as browser validation.
 ## Metrics and packaging
 
 `--metrics` defaults to `127.0.0.1:9102`; `GET /metrics` exposes
-`pubsubd_process_resident_memory_bytes`, `pubsubd_connections` by transport,
-and bounded-topic `pubsubd_gossipsub_*` metrics from libp2p. Only configured
+`edge_pubsub_process_resident_memory_bytes`, `edge_pubsub_connections` by transport,
+and bounded-topic `edge_pubsub_gossipsub_*` metrics from libp2p. Only configured
 topics are tracked. The libp2p metrics include message counts and bytes,
-subscribed peers, and invalid messages. Connection admission failures are
-logged; a complete rejected-connection/message counter is not yet provided.
+subscribed peers, and invalid messages. `edge_pubsub_rejected_connections_total`
+counts inbound connection setup failures, including admission rejections.
+The libp2p invalid-message metrics do not cover every rejected frame.
 
-`cargo install --path crates/pubsubd` installs only the binary, not a systemd
-unit. The Debian package metadata includes the Linux `pubsubd.service`; build an OS
-package with `cargo deb -p pubsubd` and install the resulting `.deb`. The unit
+`cargo install --path crates/edge` installs only the binary, not a systemd
+unit. The Debian package metadata includes the Linux `edge-pubsub.service`; build an OS
+package with `cargo deb -p edge` and install the resulting `.deb`. The unit
 uses a systemd dynamic unprivileged user and a writable `StateDirectory`.
+The 192 MiB systemd limit and 4096 file descriptor limit are provisional,
+not validated for 200 browsers; measure RSS and connection counts on the target
+workload and override them in a drop-in before production deployment.
 Nightly and release Debian artifacts reuse the static production binary built
 by the Linux job (`cargo deb --profile production --no-build`).
 Before enabling it, use a systemd drop-in to replace `ExecStart` with the
 deployment's full topic and bootstrap lists. Then run
-`systemctl daemon-reload` and `systemctl enable --now pubsubd`. Logs are
+`systemctl daemon-reload` and `systemctl enable --now edge-pubsub.service`. Logs are
 collected from stdout/stderr by journald.
 
-The Nix overlay also exposes `pubsubd` (`nix run .#pubsubd -- --help`).
+The Nix overlay also exposes `edge` (`nix run .#edge -- pubsub --help`).
 On Linux its output includes the systemd unit with the executable path adjusted
 to the Nix store; installing the package does not itself enable the service.
