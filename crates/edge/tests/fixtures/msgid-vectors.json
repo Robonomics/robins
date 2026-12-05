@@ -1,0 +1,59 @@
+{
+  "scheme": "SHA-256(\"sensors.social/msgid/v1\\0\" || u32_be(len(topic)) || topic || payload)",
+  "vectors": [
+    {
+      "name": "empty payload",
+      "topic": "sensors.social/v1",
+      "payload_hex": "",
+      "message_id_hex": "ce67e9f1f962c816aa779ce1edac13371f93a0bd18430165c72f1f2bfd47db0b"
+    },
+    {
+      "name": "ascii",
+      "topic": "sensors.social/v1",
+      "payload_hex": "616263",
+      "message_id_hex": "eca6a68feb78ec7eabee2600a91e669e3e44554b058b04f2b2e5f041e607b701"
+    },
+    {
+      "name": "binary payload",
+      "topic": "sensors.social/v1",
+      "payload_hex": "00ff2a0a0d80",
+      "message_id_hex": "7b562acef8c7baf1a02caf0aabe773c5100d38ea099a4c967dce55ddd1dbde44"
+    },
+    {
+      "name": "json payload not normalized",
+      "topic": "sensors.social/v1",
+      "payload_hex": "7b202262223a312c0a20226122203a2032207d0a",
+      "message_id_hex": "86d5c2628a75489f660d7d2f7ec8ca1f91f58d465c920a9d257cdb4b81066a3a"
+    },
+    {
+      "name": "map topic",
+      "topic": "sensors.social/map/v1",
+      "payload_hex": "616263",
+      "message_id_hex": "01c205d2d992addc627e396d868b4c60dc7d110e7692c11bca752b26aa6ad462"
+    },
+    {
+      "name": "same payload different topic",
+      "topic": "sensors.social/other/v1",
+      "payload_hex": "616263",
+      "message_id_hex": "6c847452be897ce8c28cc9aef647db7b90b856750034c99eecf331dcdcc38fcd"
+    },
+    {
+      "name": "multibyte utf-8 topic",
+      "topic": "сенсоры/датчик/🌡",
+      "payload_hex": "616263",
+      "message_id_hex": "6653afcee4989d5b43007354da34b548fa18aa584043e5491ea28f12117ee85d"
+    },
+    {
+      "name": "long topic",
+      "topic": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+      "payload_hex": "0102",
+      "message_id_hex": "d3818ad55e8aa96acaeb58d9bf09c569ab7ac6d7d41b8b0c943358a8dd748107"
+    },
+    {
+      "name": "empty topic",
+      "topic": "",
+      "payload_hex": "616263",
+      "message_id_hex": "e6e04cf229b9659fc662ad14b3fda0cceabdf413c87e45a33f351ccf3ea060ea"
+    }
+  ]
+}

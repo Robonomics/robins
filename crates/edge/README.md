@@ -139,6 +139,7 @@ this is not a remote delivery confirmation.
 | Command                 | Alias | Purpose                                                |
 | ------------------------ | ----- | ------------------------------------------------------- |
 | `edge gateway`           | `g`   | Run the long-running ingress daemon.                   |
+| `edge pubsub`            |       | Run a GossipSub relay or diagnostic client. See [PUBSUB.md](PUBSUB.md). |
 | `edge key generate`      | `k`   | Mint a fresh Ed25519 sensor identity (subkey-style).    |
 | `edge key inspect <uri>` | `k`   | Report the public identity for a seed or SS58 address.  |
 | `edge message`           | `m`   | Encode (compact argv) or decode a telemetry payload.   |

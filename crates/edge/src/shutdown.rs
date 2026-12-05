@@ -86,6 +86,26 @@ impl ShutdownSignal {
     }
 }
 
+/// Resolve when the process receives SIGINT or, on Unix, SIGTERM.
+///
+/// systemd stops services with SIGTERM, so both signals must trigger a
+/// graceful shutdown.
+pub async fn termination_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
