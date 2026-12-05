@@ -95,7 +95,7 @@ pub(crate) struct Run {
 
 #[derive(Debug, Args)]
 #[command(
-    after_help = "Examples:\n  edge pubsub watch --topic example --peer /dns4/1.pubsub.sensors.social/tcp/443/wss/p2p/PEER_ID --count 1 --timeout 10\n  edge pubsub watch --topic example --peer /ip4/127.0.0.1/tcp/4001/p2p/PEER_ID --json\n\nJSON Lines contain topic, from, seqno, received_at and base64 data. Non-JSON output writes payload bytes followed by a newline. Errors or timeouts exit non-zero."
+    after_help = "Examples:\n  edge pubsub watch --topic example --peer /dns4/1.pubsub.sensors.social/tcp/443/wss/p2p/PEER_ID --count 1 --timeout 10\n  edge pubsub watch --topic example --peer /ip4/127.0.0.1/tcp/4001/p2p/PEER_ID --json\n\nJSON Lines contain topic, from, seqno, received_at and base64 data. Non-JSON output writes payload bytes unchanged; add --newline to append one newline after each message. Errors or timeouts exit non-zero."
 )]
 pub(crate) struct Watch {
     /// Exact topic name.
@@ -104,9 +104,12 @@ pub(crate) struct Watch {
     /// Remote TCP, WS or WSS libp2p multiaddr.
     #[arg(long)]
     pub peer: Multiaddr,
-    /// Emit JSON Lines with base64 payloads instead of raw payload lines.
+    /// Emit JSON Lines with base64 payloads instead of raw payload bytes.
     #[arg(long)]
     pub json: bool,
+    /// Append one newline after each raw payload (ignored with --json).
+    #[arg(long, conflicts_with = "json")]
+    pub newline: bool,
     /// Exit successfully after this many messages.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
     pub count: u64,
