@@ -39,6 +39,13 @@ tracing-subscriber.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 libp2p.workspace = true
+libp2p-identity = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
+memory-stats = { workspace = true, optional = true }
+prometheus-client = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
 futures.workspace = true
 clap = { workspace = true, optional = true }
 env_logger = { workspace = true, optional = true }
@@ -84,7 +91,21 @@ tempfile.workspace = true
 
 [features]
 default = ["cli"]
-cli = ["dep:clap", "dep:env_logger", "dep:base64", "dep:colored"]
+cli = [
+  "dep:clap",
+  "dep:env_logger",
+  "dep:base64",
+  "dep:colored",
+  "dep:libp2p-identity",
+  "dep:libc",
+  "dep:memory-stats",
+  "dep:prometheus-client",
+  "dep:tempfile",
+  "dep:zeroize",
+  "dep:chrono",
+  "libp2p/memory-connection-limits",
+  "libp2p/metrics",
+]
 # Developer-only: regenerate the committed Connectivity Protocol module from the
 # vendored `.proto` sources. Run `cargo build -p edge --features gen`.
 gen = ["dep:prost-build", "dep:protoc-bin-vendored", "dep:walkdir"]
@@ -92,3 +113,17 @@ gen = ["dep:prost-build", "dep:protoc-bin-vendored", "dep:walkdir"]
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[package.metadata.deb]
+assets = [
+  [
+    "target/release/edge",
+    "usr/bin/edge",
+    "755",
+  ],
+  [
+    "edge-pubsub.service",
+    "lib/systemd/system/edge-pubsub.service",
+    "644",
+  ],
+]

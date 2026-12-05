@@ -23,7 +23,13 @@ use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-const BIN: &str = env!("CARGO_BIN_EXE_pubsubd");
+const BIN: &str = env!("CARGO_BIN_EXE_edge");
+
+fn edge() -> Command {
+    let mut command = Command::new(BIN);
+    command.arg("pubsub");
+    command
+}
 
 struct Relay(Child);
 
@@ -38,36 +44,27 @@ impl Drop for Relay {
 fn cli_identity_and_failures() {
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("key");
-    let created = Command::new(BIN)
-        .args(["keygen", "--out"])
-        .arg(&key)
-        .output()
-        .unwrap();
+    let created = edge().args(["keygen", "--out"]).arg(&key).output().unwrap();
     assert!(created.status.success());
-    let id = Command::new(BIN)
+    let id = edge()
         .args(["id", "--identity"])
         .arg(&key)
         .output()
         .unwrap();
     assert!(id.status.success());
     assert_eq!(id.stdout, created.stdout);
-    assert!(!Command::new(BIN)
+    assert!(!edge()
         .args(["keygen", "--out"])
         .arg(&key)
         .output()
         .unwrap()
         .status
         .success());
-    for arg in ["--help", "-h", "--version", "-V"] {
-        assert!(Command::new(BIN)
-            .arg(arg)
-            .output()
-            .unwrap()
-            .status
-            .success());
+    for arg in ["--help", "-h"] {
+        assert!(edge().arg(arg).output().unwrap().status.success());
     }
-    for subcommand in ["run", "id", "keygen", "watch", "publish", "peers"] {
-        assert!(Command::new(BIN)
+    for subcommand in ["relay", "id", "keygen", "watch", "publish", "peers"] {
+        assert!(edge()
             .args([subcommand, "--help"])
             .output()
             .unwrap()
@@ -80,7 +77,7 @@ fn cli_identity_and_failures() {
         .unwrap()
         .port();
     let address = format!("/ip4/127.0.0.1/tcp/{port}");
-    let output = Command::new(BIN)
+    let output = edge()
         .args([
             "watch",
             "--topic",
@@ -93,7 +90,7 @@ fn cli_identity_and_failures() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    let output = Command::new(BIN)
+    let output = edge()
         .args([
             "peers",
             "--topic",
@@ -110,14 +107,28 @@ fn cli_identity_and_failures() {
 }
 
 #[test]
+fn relay_rejects_duplicate_topics_before_startup() {
+    let output = edge()
+        .args([
+            "relay",
+            "--listen",
+            "/ip4/127.0.0.1/tcp/0",
+            "--topic",
+            "test",
+            "--topic",
+            "test",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unique"));
+}
+
+#[test]
 fn publish_reaches_remote_watcher_without_changing_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("key");
-    let keygen = Command::new(BIN)
-        .args(["keygen", "--out"])
-        .arg(&key)
-        .output()
-        .unwrap();
+    let keygen = edge().args(["keygen", "--out"]).arg(&key).output().unwrap();
     assert!(
         keygen.status.success(),
         "{}",
@@ -138,9 +149,9 @@ fn publish_reaches_remote_watcher_without_changing_bytes() {
     let listen = format!("/ip4/127.0.0.1/tcp/{port}");
     let peer = format!("{listen}/p2p/{id}");
     let _relay = Relay(
-        Command::new(BIN)
+        edge()
             .args([
-                "run",
+                "relay",
                 "--listen",
                 &listen,
                 "--topic",
@@ -161,7 +172,7 @@ fn publish_reaches_remote_watcher_without_changing_bytes() {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let peers = Command::new(BIN)
+    let peers = edge()
         .args(["peers", "--topic", "test", "--peer", &peer, "--json"])
         .output()
         .unwrap();
@@ -170,9 +181,9 @@ fn publish_reaches_remote_watcher_without_changing_bytes() {
         "{}",
         String::from_utf8_lossy(&peers.stderr)
     );
-    let peer_list: Vec<String> = serde_json::from_slice(&peers.stdout).unwrap();
-    assert_eq!(peer_list, vec![id]);
-    let unrelated = Command::new(BIN)
+    let peer_json: serde_json::Value = serde_json::from_slice(&peers.stdout).unwrap();
+    assert_eq!(peer_json["peer"], id);
+    let unrelated = edge()
         .args(["peers", "--topic", "unrelated", "--peer", &peer, "--json"])
         .output()
         .unwrap();
@@ -181,11 +192,8 @@ fn publish_reaches_remote_watcher_without_changing_bytes() {
         "{}",
         String::from_utf8_lossy(&unrelated.stderr)
     );
-    assert_eq!(
-        serde_json::from_slice::<Vec<String>>(&unrelated.stdout).unwrap(),
-        Vec::<String>::new()
-    );
-    let watcher = Command::new(BIN)
+    assert!(unrelated.stdout.is_empty());
+    let watcher = edge()
         .args([
             "watch",
             "--topic",
@@ -201,7 +209,7 @@ fn publish_reaches_remote_watcher_without_changing_bytes() {
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_secs(2));
-    let mut publisher = Command::new(BIN)
+    let mut publisher = edge()
         .args([
             "publish",
             "--topic",
@@ -250,14 +258,14 @@ fn publish_reaches_remote_watcher_without_changing_bytes() {
     let mut response = String::new();
     socket.read_to_string(&mut response).unwrap();
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(response.contains("pubsubd_process_resident_memory_bytes"));
-    assert!(response.contains("pubsubd_gossipsub_topic_msg_recv_counts"));
-    assert!(response.contains("pubsubd_connections{transport=\"tcp\"}"));
+    assert!(response.contains("edge_pubsub_process_resident_memory_bytes"));
+    assert!(response.contains("edge_pubsub_gossipsub_topic_msg_recv_counts"));
+    assert!(response.contains("edge_pubsub_connections{transport=\"tcp\"}"));
 }
 
 #[test]
 fn publish_timeout_includes_blocked_stdin() {
-    let mut child = Command::new(BIN)
+    let mut child = edge()
         .args([
             "publish",
             "--topic",
@@ -293,11 +301,7 @@ fn websocket_publish_crosses_bootstrapped_relays() {
     let first_key = dir.path().join("first");
     let second_key = dir.path().join("second");
     let make_key = |path: &std::path::Path| {
-        let output = Command::new(BIN)
-            .args(["keygen", "--out"])
-            .arg(path)
-            .output()
-            .unwrap();
+        let output = edge().args(["keygen", "--out"]).arg(path).output().unwrap();
         assert!(output.status.success());
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
@@ -324,9 +328,9 @@ fn websocket_publish_crosses_bootstrapped_relays() {
     let first_peer = format!("{first_listen}/p2p/{first_id}");
     let second_peer = format!("{second_listen}/p2p/{second_id}");
     let _first = Relay(
-        Command::new(BIN)
+        edge()
             .args([
-                "run",
+                "relay",
                 "--listen",
                 &first_listen,
                 "--topic",
@@ -348,9 +352,9 @@ fn websocket_publish_crosses_bootstrapped_relays() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let _second = Relay(
-        Command::new(BIN)
+        edge()
             .args([
-                "run",
+                "relay",
                 "--listen",
                 &second_listen,
                 "--topic",
@@ -373,7 +377,7 @@ fn websocket_publish_crosses_bootstrapped_relays() {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let watcher = Command::new(BIN)
+    let watcher = edge()
         .args([
             "watch",
             "--topic",
@@ -389,7 +393,7 @@ fn websocket_publish_crosses_bootstrapped_relays() {
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_secs(3));
-    let mut publisher = Command::new(BIN)
+    let mut publisher = edge()
         .args([
             "publish",
             "--topic",
@@ -437,7 +441,7 @@ fn websocket_publish_crosses_bootstrapped_relays() {
     let mut response = String::new();
     socket.read_to_string(&mut response).unwrap();
     assert!(
-        response.contains("pubsubd_connections{transport=\"websocket\"}"),
+        response.contains("edge_pubsub_connections{transport=\"websocket\"}"),
         "{response}"
     );
 }

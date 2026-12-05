@@ -24,7 +24,7 @@ use axum::{
 };
 use libp2p::{core::ConnectedPoint, multiaddr::Protocol};
 use prometheus_client::{
-    metrics::{family::Family, gauge::Gauge},
+    metrics::{counter::Counter, family::Family, gauge::Gauge},
     registry::Registry,
 };
 use std::sync::Arc;
@@ -36,11 +36,21 @@ struct TransportLabel {
 
 pub(crate) struct Connections(Family<TransportLabel, Gauge>);
 
+pub(crate) fn register_rejected_connections(registry: &mut Registry) -> Counter {
+    let counter = Counter::default();
+    registry.register(
+        "edge_pubsub_rejected_connections",
+        "Inbound connections rejected or failed during setup",
+        counter.clone(),
+    );
+    counter
+}
+
 impl Connections {
     pub fn register(registry: &mut Registry) -> Self {
         let family = Family::default();
         registry.register(
-            "pubsubd_connections",
+            "edge_pubsub_connections",
             "Active connections by transport",
             family.clone(),
         );
@@ -72,7 +82,7 @@ impl Connections {
 pub(crate) fn register_rss(registry: &mut Registry) -> Gauge {
     let rss = Gauge::default();
     registry.register(
-        "pubsubd_process_resident_memory_bytes",
+        "edge_pubsub_process_resident_memory_bytes",
         "Process resident memory in bytes",
         rss.clone(),
     );

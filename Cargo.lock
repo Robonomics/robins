@@ -4168,18 +4168,23 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bytes",
+ "chrono",
  "clap",
  "colored",
  "env_logger",
  "futures",
  "hex",
+ "libc",
  "libcps",
  "libp2p 0.57.1",
+ "libp2p-identity 0.3.1",
  "lru 0.16.4",
+ "memory-stats",
  "meshtastic",
  "metrics",
  "metrics-exporter-prometheus",
  "polkadot-sdk",
+ "prometheus-client 0.25.2",
  "prost 0.14.4",
  "prost-build 0.14.4",
  "protoc-bin-vendored",
@@ -4196,6 +4201,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber 0.3.23",
  "walkdir",
+ "zeroize",
  "zstd 0.14.3",
 ]
 
@@ -12943,31 +12949,6 @@ checksum = "4dcd034599e63b970727f70d79e02d62390a4a84f7c6b827c27c46d5ac3fa622"
 dependencies = [
  "ar_archive_writer",
  "cc",
-]
-
-[[package]]
-name = "pubsubd"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.23.1",
- "chrono",
- "clap",
- "futures",
- "libc",
- "libp2p 0.57.1",
- "libp2p-identity 0.3.1",
- "memory-stats",
- "prometheus-client 0.25.2",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber 0.3.23",
- "zeroize",
 ]
 
 [[package]]

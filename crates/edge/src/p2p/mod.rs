@@ -65,6 +65,11 @@ const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Length in bytes of the persisted Ed25519 node secret.
 const SECRET_LEN: usize = 32;
 
+/// Content-based GossipSub message ID shared by gateway and relay.
+pub(crate) fn message_id(message: &gossipsub::Message) -> gossipsub::MessageId {
+    gossipsub::MessageId::from(Sha256::digest(&message.data).to_vec())
+}
+
 /// The composed network behaviour: GossipSub plus identify and ping.
 #[derive(NetworkBehaviour)]
 struct EdgeBehaviour {
@@ -413,17 +418,10 @@ async fn build_swarm(keypair: libp2p::identity::Keypair) -> std::io::Result<Swar
 fn build_behaviour(
     keypair: &libp2p::identity::Keypair,
 ) -> Result<EdgeBehaviour, Box<dyn std::error::Error + Send + Sync>> {
-    // Deduplicate by content: the message id is the SHA-256 of the payload, which
-    // matches the gateway's envelope-id convention so identical envelopes are
-    // suppressed network-wide regardless of who forwards them.
-    let message_id_fn = |message: &gossipsub::Message| {
-        let digest = Sha256::digest(&message.data);
-        gossipsub::MessageId::from(digest.to_vec())
-    };
-
+    // Deduplicate by content across publishers and gateway and relay modes.
     let gossipsub_config = gossipsub::ConfigBuilder::default()
         .validation_mode(gossipsub::ValidationMode::Strict)
-        .message_id_fn(message_id_fn)
+        .message_id_fn(message_id)
         .build()?;
 
     let gossipsub = gossipsub::Behaviour::new(

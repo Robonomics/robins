@@ -53,13 +53,13 @@ jobs:
             platform=$(basename "$dir")   # e.g. linux-x86_64
             name="robins-${TAG}-${platform}"
             mkdir -p "stage/${name}"
-            cp "$dir"/{cps,mqtt-bridge,edge,pubsubd} LICENSE "stage/${name}/"
-            chmod +x "stage/${name}"/{cps,mqtt-bridge,edge,pubsubd}
+            cp "$dir"/{cps,mqtt-bridge,edge} LICENSE "stage/${name}/"
+            chmod +x "stage/${name}"/{cps,mqtt-bridge,edge}
             # Flat layout: `curl ... | tar -xz` unpacks binaries into the cwd
             tar -C "stage/${name}" -czf "dist/${name}.tar.gz" .
           done
           for arch in x86_64 aarch64; do
-            cp debian-artifacts/debian-"$arch"/*.deb "dist/pubsubd-${TAG}-linux-${arch}.deb"
+            cp debian-artifacts/debian-"$arch"/*.deb "dist/edge-${TAG}-linux-${arch}.deb"
           done
           (cd dist && sha256sum -- *.tar.gz *.deb > SHA256SUMS)
           ls -l dist
