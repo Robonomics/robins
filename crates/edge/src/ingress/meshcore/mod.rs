@@ -450,6 +450,14 @@ fn reassemble(
                         "conflicting meshcore fragment kept as an alternative"
                     );
                 }
+                Placement::Replaced => {
+                    metrics::counter!(MESHCORE_REASSEMBLY_ALTERNATIVES_DROPPED_TOTAL).increment(1);
+                    tracing::warn!(
+                        channel_idx,
+                        message_id,
+                        "alternative limits reached; conflicting meshcore fragment displaced the oldest body"
+                    );
+                }
                 Placement::EmptyIndex => {}
             }
             match completion {
@@ -467,15 +475,6 @@ fn reassemble(
                     Some(payload)
                 }
             }
-        }
-        Outcome::AlternativeDropped => {
-            metrics::counter!(MESHCORE_REASSEMBLY_ALTERNATIVES_DROPPED_TOTAL).increment(1);
-            tracing::warn!(
-                channel_idx,
-                message_id,
-                "conflicting meshcore fragment dropped beyond the alternative limits"
-            );
-            None
         }
         Outcome::Duplicate | Outcome::Suppressed => None,
     }

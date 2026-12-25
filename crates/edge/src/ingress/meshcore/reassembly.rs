@@ -62,8 +62,6 @@ pub enum Outcome {
     },
     /// A byte-identical body is already stored for this index.
     Duplicate,
-    /// A differing body exceeded the alternative limits and was dropped.
-    AlternativeDropped,
     /// The key completed less than `absolute_timeout` ago.
     Suppressed,
 }
@@ -80,6 +78,9 @@ pub enum Placement {
     EmptyIndex,
     /// It differs from the body already stored for its index.
     Alternative,
+    /// The alternative limits were reached, so it displaced the oldest body
+    /// of its index. A resent genuine body therefore always gets a slot.
+    Replaced,
 }
 
 /// The state of an assembly after a body was stored.
@@ -166,11 +167,14 @@ impl Reassembler {
                 let placement = match slot.len() {
                     0 => Placement::EmptyIndex,
                     n if n < MAX_ALTERNATIVES_PER_INDEX
-                        && (n > 1 || forked < MAX_INDEXES_WITH_ALTERNATIVES) =>
+                        && forked < MAX_INDEXES_WITH_ALTERNATIVES =>
                     {
                         Placement::Alternative
                     }
-                    _ => return Outcome::AlternativeDropped,
+                    _ => {
+                        slot.remove(0);
+                        Placement::Replaced
+                    }
                 };
                 slot.push(frame.body);
                 assembly.last_progress = now;
@@ -407,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn index_keeps_at_most_two_bodies() {
+    fn a_resent_genuine_body_displaces_forged_alternatives() {
         let payload = payload(BODY + 40, 5);
         let [f0, f1] = <[FragmentFrame; 2]>::try_from(fragments(&payload)).unwrap();
         let mut r = Reassembler::new(config());
@@ -419,12 +423,19 @@ mod tests {
             r.accept(now, CHANNEL, forged(&f1, 0x02)),
             stored(Placement::Alternative, Completion::Unmatched)
         );
-        assert_eq!(r.accept(now, CHANNEL, f1), Outcome::AlternativeDropped);
-        assert_eq!(r.pending_len(), 1);
+        assert_eq!(
+            r.accept(now, CHANNEL, forged(&f1, 0x03)),
+            stored(Placement::Replaced, Completion::Unmatched)
+        );
+        assert_eq!(
+            r.accept(now, CHANNEL, f1),
+            stored(Placement::Replaced, complete(&payload))
+        );
+        assert_eq!(r.pending_len(), 0);
     }
 
     #[test]
-    fn at_most_four_indexes_hold_alternatives_and_the_assembly_survives() {
+    fn a_fifth_forked_index_displaces_and_a_resend_recovers() {
         let payload = payload(5 * BODY + 9, 9);
         let frames = fragments(&payload);
         assert_eq!(frames.len(), 6);
@@ -442,11 +453,15 @@ mod tests {
         }
         assert_eq!(
             r.accept(now, CHANNEL, forged(&frames[4], 0xcc)),
-            Outcome::AlternativeDropped
+            stored(Placement::Replaced, Completion::Incomplete)
         );
         assert_eq!(
             r.accept(now, CHANNEL, frames[5].clone()),
-            stored(Placement::EmptyIndex, complete(&payload))
+            stored(Placement::EmptyIndex, Completion::Unmatched)
+        );
+        assert_eq!(
+            r.accept(now, CHANNEL, frames[4].clone()),
+            stored(Placement::Replaced, complete(&payload))
         );
     }
 
