@@ -18,7 +18,7 @@
 //! Ingress transports and the canonical message they all produce.
 //!
 //! The protocol is canonical and transports are adapters: every transport
-//! (HTTP, Meshtastic) decodes its wire format into the single
+//! (HTTP, Meshtastic, MeshCore) decodes its wire format into the single
 //! [`IngressMessage`] type and hands it to the shared validation/auth pipeline
 //! over a **bounded** channel. Nothing about the transport ever influences
 //! authorization — that is decided solely from the verified envelope
@@ -51,6 +51,8 @@ pub enum Transport {
     Http,
     /// Meshtastic radio ingress (serial, PKI-unicast Transport v1 framing).
     Meshtastic,
+    /// MeshCore companion radio ingress (serial, group channel datagrams).
+    MeshCore,
 }
 
 impl Transport {
@@ -59,6 +61,7 @@ impl Transport {
         match self {
             Transport::Http => "http",
             Transport::Meshtastic => "meshtastic",
+            Transport::MeshCore => "meshcore",
         }
     }
 }
@@ -70,6 +73,19 @@ pub struct TransportMetadata {
     pub transport: Transport,
     /// Best-effort peer identifier (e.g. remote socket address), if known.
     pub peer: Option<String>,
+    /// How a MeshCore datagram reached the companion radio.
+    pub link: Option<MeshCoreLink>,
+}
+
+/// Reception details of one MeshCore group datagram.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshCoreLink {
+    /// Channel slot that decrypted the datagram.
+    pub channel_idx: u8,
+    /// Signal-to-noise ratio of the last hop, in dB.
+    pub snr_db: f32,
+    /// Encoded flood path length, or `0xFF` when the datagram came direct.
+    pub path_len: u8,
 }
 
 impl TransportMetadata {
@@ -78,6 +94,7 @@ impl TransportMetadata {
         Self {
             transport: Transport::Http,
             peer,
+            link: None,
         }
     }
 
@@ -91,6 +108,21 @@ impl TransportMetadata {
         Self {
             transport: Transport::Meshtastic,
             peer: Some(format!("!{mesh_sender:08x}")),
+            link: None,
+        }
+    }
+
+    /// Construct metadata for the MeshCore transport. A group datagram names
+    /// no sender, so there is no peer.
+    pub fn meshcore(channel_idx: u8, snr_db: f32, path_len: u8) -> Self {
+        Self {
+            transport: Transport::MeshCore,
+            peer: None,
+            link: Some(MeshCoreLink {
+                channel_idx,
+                snr_db,
+                path_len,
+            }),
         }
     }
 }
