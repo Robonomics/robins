@@ -458,7 +458,7 @@ fn reassemble(
                         "alternative limits reached; conflicting meshcore fragment displaced the oldest body"
                     );
                 }
-                Placement::EmptyIndex => {}
+                Placement::EmptyIndex | Placement::Resolved => {}
             }
             match completion {
                 Completion::Incomplete => None,
@@ -475,6 +475,15 @@ fn reassemble(
                     Some(payload)
                 }
             }
+        }
+        Outcome::AlternativeDropped => {
+            metrics::counter!(MESHCORE_REASSEMBLY_ALTERNATIVES_DROPPED_TOTAL).increment(1);
+            tracing::warn!(
+                channel_idx,
+                message_id,
+                "conflicting meshcore fragment dropped at the forked-index limit"
+            );
+            None
         }
         Outcome::Duplicate | Outcome::Suppressed => None,
     }

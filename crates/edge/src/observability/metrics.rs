@@ -287,7 +287,7 @@ fn describe() {
     );
     metrics::describe_counter!(
         MESHCORE_REASSEMBLY_ALTERNATIVES_DROPPED_TOTAL,
-        "Stored MeshCore fragment bodies displaced by a newer conflicting body at the alternative limits"
+        "MeshCore fragment bodies discarded at the alternative limits, rotated out or dropped"
     );
     metrics::describe_gauge!(
         MESHCORE_REASSEMBLY_PENDING,

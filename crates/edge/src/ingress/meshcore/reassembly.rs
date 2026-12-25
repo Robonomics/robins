@@ -62,6 +62,9 @@ pub enum Outcome {
     },
     /// A byte-identical body is already stored for this index.
     Duplicate,
+    /// A differing body for an index that holds its only body while the
+    /// forked-index limit is reached, and which completes nothing; dropped.
+    AlternativeDropped,
     /// The key completed less than `absolute_timeout` ago.
     Suppressed,
 }
@@ -78,9 +81,12 @@ pub enum Placement {
     EmptyIndex,
     /// It differs from the body already stored for its index.
     Alternative,
-    /// The alternative limits were reached, so it displaced the oldest body
-    /// of its index. A resent genuine body therefore always gets a slot.
+    /// Its index was full, so it took the rotating slot. The first body of
+    /// an index is never displaced.
     Replaced,
+    /// It completed the payload with the stored bodies of the other indexes
+    /// without being stored.
+    Resolved,
 }
 
 /// The state of an assembly after a body was stored.
@@ -107,18 +113,20 @@ impl Assembly {
         if self.bodies.iter().any(Vec::is_empty) {
             return Completion::Incomplete;
         }
-        let combinations: usize = self.bodies.iter().map(Vec::len).product();
-        (0..combinations)
-            .find_map(|mut choice| {
-                let mut payload = Vec::new();
-                for bodies in &self.bodies {
-                    payload.extend_from_slice(&bodies[choice % bodies.len()]);
-                    choice /= bodies.len();
-                }
-                (message_id(&payload) == *id).then(|| Bytes::from(payload))
-            })
-            .map_or(Completion::Unmatched, Completion::Complete)
+        find_match(&self.bodies, id).map_or(Completion::Unmatched, Completion::Complete)
     }
+}
+
+fn find_match(bodies: &[Vec<Bytes>], id: &MessageId) -> Option<Bytes> {
+    let combinations: usize = bodies.iter().map(Vec::len).product();
+    (0..combinations).find_map(|mut choice| {
+        let mut payload = Vec::new();
+        for index_bodies in bodies {
+            payload.extend_from_slice(&index_bodies[choice % index_bodies.len()]);
+            choice /= index_bodies.len();
+        }
+        (message_id(&payload) == *id).then(|| Bytes::from(payload))
+    })
 }
 
 /// Bounded, synchronous MeshCore reassembler for one companion radio.
@@ -157,28 +165,44 @@ impl Reassembler {
         let evicted = !self.assemblies.contains_key(&key) && self.evict_if_full();
         let index = usize::from(frame.index);
         let (placement, assembly) = match self.assemblies.entry(key) {
-            Entry::Occupied(entry) => {
-                let assembly = entry.into_mut();
-                let forked = assembly.bodies.iter().filter(|b| b.len() > 1).count();
-                let slot = &mut assembly.bodies[index];
-                if slot.contains(&frame.body) {
+            Entry::Occupied(mut entry) => {
+                let assembly = entry.get_mut();
+                if assembly.bodies[index].contains(&frame.body) {
                     return Outcome::Duplicate;
                 }
-                let placement = match slot.len() {
-                    0 => Placement::EmptyIndex,
-                    n if n < MAX_ALTERNATIVES_PER_INDEX
-                        && forked < MAX_INDEXES_WITH_ALTERNATIVES =>
-                    {
-                        Placement::Alternative
+                if assembly.bodies[index].is_empty() {
+                    assembly.bodies[index].push(frame.body);
+                    assembly.last_progress = now;
+                    (Placement::EmptyIndex, entry.into_mut())
+                } else {
+                    let mut trial = assembly.bodies.clone();
+                    trial[index] = vec![frame.body.clone()];
+                    let resolved = trial
+                        .iter()
+                        .all(|bodies| !bodies.is_empty())
+                        .then(|| find_match(&trial, &frame.message_id))
+                        .flatten();
+                    if let Some(payload) = resolved {
+                        entry.remove();
+                        self.remember_completed(now, key);
+                        return Outcome::Stored {
+                            placement: Placement::Resolved,
+                            completion: Completion::Complete(payload),
+                        };
                     }
-                    _ => {
-                        slot.remove(0);
+                    let forked = assembly.bodies.iter().filter(|b| b.len() > 1).count();
+                    let slot = &mut assembly.bodies[index];
+                    let placement = if slot.len() >= MAX_ALTERNATIVES_PER_INDEX {
+                        slot[MAX_ALTERNATIVES_PER_INDEX - 1] = frame.body;
                         Placement::Replaced
-                    }
-                };
-                slot.push(frame.body);
-                assembly.last_progress = now;
-                (placement, assembly)
+                    } else if forked < MAX_INDEXES_WITH_ALTERNATIVES {
+                        slot.push(frame.body);
+                        Placement::Alternative
+                    } else {
+                        return Outcome::AlternativeDropped;
+                    };
+                    (placement, entry.into_mut())
+                }
             }
             Entry::Vacant(entry) => {
                 let mut bodies = vec![Vec::new(); usize::from(frame.count)];
@@ -369,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn alternative_body_refreshes_the_idle_timer() {
+    fn alternative_body_does_not_refresh_the_idle_timer() {
         let payload = payload(BODY + 10, 1);
         let [f0, _] = <[FragmentFrame; 2]>::try_from(fragments(&payload)).unwrap();
         let mut r = Reassembler::new(config());
@@ -377,8 +401,7 @@ mod tests {
 
         r.accept(t0, CHANNEL, f0.clone());
         r.accept(t0 + Duration::from_secs(50), CHANNEL, forged(&f0, 0xee));
-        assert_eq!(r.sweep_expired(t0 + Duration::from_secs(60)), 0);
-        assert_eq!(r.sweep_expired(t0 + Duration::from_secs(110)), 1);
+        assert_eq!(r.sweep_expired(t0 + Duration::from_secs(60)), 1);
     }
 
     #[test]
@@ -395,7 +418,7 @@ mod tests {
         );
         assert_eq!(
             r.accept(now, CHANNEL, f1.clone()),
-            stored(Placement::Alternative, complete(&payload))
+            stored(Placement::Resolved, complete(&payload))
         );
 
         let mut r = Reassembler::new(config());
@@ -411,31 +434,52 @@ mod tests {
     }
 
     #[test]
-    fn a_resent_genuine_body_displaces_forged_alternatives() {
+    fn forged_bodies_never_displace_the_first_body() {
         let payload = payload(BODY + 40, 5);
         let [f0, f1] = <[FragmentFrame; 2]>::try_from(fragments(&payload)).unwrap();
         let mut r = Reassembler::new(config());
         let now = Instant::now();
 
-        r.accept(now, CHANNEL, f0);
-        r.accept(now, CHANNEL, forged(&f1, 0x01));
+        r.accept(now, CHANNEL, f1.clone());
         assert_eq!(
-            r.accept(now, CHANNEL, forged(&f1, 0x02)),
-            stored(Placement::Alternative, Completion::Unmatched)
+            r.accept(now, CHANNEL, forged(&f1, 0x01)),
+            stored(Placement::Alternative, Completion::Incomplete)
         );
+        for tag in [0x02, 0x03, 0x04] {
+            assert_eq!(
+                r.accept(now, CHANNEL, forged(&f1, tag)),
+                stored(Placement::Replaced, Completion::Incomplete)
+            );
+        }
+        assert_eq!(
+            r.accept(now, CHANNEL, f0),
+            stored(Placement::EmptyIndex, complete(&payload))
+        );
+    }
+
+    #[test]
+    fn a_genuine_body_resolves_when_its_index_is_full_of_forgeries() {
+        let payload = payload(BODY + 40, 6);
+        let [f0, f1] = <[FragmentFrame; 2]>::try_from(fragments(&payload)).unwrap();
+        let mut r = Reassembler::new(config());
+        let now = Instant::now();
+
+        r.accept(now, CHANNEL, forged(&f1, 0x01));
+        r.accept(now, CHANNEL, f0);
+        r.accept(now, CHANNEL, forged(&f1, 0x02));
         assert_eq!(
             r.accept(now, CHANNEL, forged(&f1, 0x03)),
             stored(Placement::Replaced, Completion::Unmatched)
         );
         assert_eq!(
             r.accept(now, CHANNEL, f1),
-            stored(Placement::Replaced, complete(&payload))
+            stored(Placement::Resolved, complete(&payload))
         );
         assert_eq!(r.pending_len(), 0);
     }
 
     #[test]
-    fn a_fifth_forked_index_displaces_and_a_resend_recovers() {
+    fn a_fifth_forked_index_is_dropped_and_first_bodies_survive() {
         let payload = payload(5 * BODY + 9, 9);
         let frames = fragments(&payload);
         assert_eq!(frames.len(), 6);
@@ -453,15 +497,11 @@ mod tests {
         }
         assert_eq!(
             r.accept(now, CHANNEL, forged(&frames[4], 0xcc)),
-            stored(Placement::Replaced, Completion::Incomplete)
+            Outcome::AlternativeDropped
         );
         assert_eq!(
             r.accept(now, CHANNEL, frames[5].clone()),
-            stored(Placement::EmptyIndex, Completion::Unmatched)
-        );
-        assert_eq!(
-            r.accept(now, CHANNEL, frames[4].clone()),
-            stored(Placement::Replaced, complete(&payload))
+            stored(Placement::EmptyIndex, complete(&payload))
         );
     }
 
