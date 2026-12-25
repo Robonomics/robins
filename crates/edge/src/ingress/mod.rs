@@ -29,6 +29,7 @@
 //! signature verification, deduplication, authorization or publishing; those
 //! live in later pipeline stages.
 
+pub mod frame;
 pub mod http;
 pub mod meshtastic;
 
