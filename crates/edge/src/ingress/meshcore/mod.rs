@@ -21,6 +21,7 @@
 //! on USB serial.
 
 pub mod companion;
+pub mod reassembly;
 
 use super::frame::FrameLimits;
 
