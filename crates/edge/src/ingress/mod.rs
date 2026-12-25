@@ -31,6 +31,7 @@
 
 pub mod frame;
 pub mod http;
+pub mod meshcore;
 pub mod meshtastic;
 
 use crate::protocol::SignedEnvelope;
