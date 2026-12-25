@@ -34,8 +34,9 @@ use crate::ingress::frame::{message_id, FragmentFrame, MessageId};
 
 /// Bodies kept for one fragment index, counting the first.
 pub const MAX_ALTERNATIVES_PER_INDEX: usize = 2;
-/// Indexes of one assembly that may hold more than one body.
-pub const MAX_INDEXES_WITH_ALTERNATIVES: usize = 4;
+/// Fragments of one MeshCore payload. With two bodies per index this caps
+/// the digest search at 16 combinations without a separate fork limit.
+pub const MAX_FRAGMENTS: u8 = 4;
 
 /// Reassembler limits, from `[meshcore]`.
 #[derive(Clone, Copy, Debug)]
@@ -62,9 +63,8 @@ pub enum Outcome {
     },
     /// A byte-identical body is already stored for this index.
     Duplicate,
-    /// A differing body for an index that holds its only body while the
-    /// forked-index limit is reached, and which completes nothing; dropped.
-    AlternativeDropped,
+    /// The fragment declares more than [`MAX_FRAGMENTS`] fragments.
+    TooManyFragments,
     /// The key completed less than `absolute_timeout` ago.
     Suppressed,
 }
@@ -153,6 +153,9 @@ impl Reassembler {
 
     /// Feed one parsed fragment received on `channel_idx`.
     pub fn accept(&mut self, now: Instant, channel_idx: u8, frame: FragmentFrame) -> Outcome {
+        if frame.count > MAX_FRAGMENTS {
+            return Outcome::TooManyFragments;
+        }
         let key = (channel_idx, frame.message_id, frame.count);
         if self
             .completed
@@ -190,16 +193,13 @@ impl Reassembler {
                             completion: Completion::Complete(payload),
                         };
                     }
-                    let forked = assembly.bodies.iter().filter(|b| b.len() > 1).count();
                     let slot = &mut assembly.bodies[index];
                     let placement = if slot.len() >= MAX_ALTERNATIVES_PER_INDEX {
                         slot[MAX_ALTERNATIVES_PER_INDEX - 1] = frame.body;
                         Placement::Replaced
-                    } else if forked < MAX_INDEXES_WITH_ALTERNATIVES {
+                    } else {
                         slot.push(frame.body);
                         Placement::Alternative
-                    } else {
-                        return Outcome::AlternativeDropped;
                     };
                     (placement, entry.into_mut())
                 }
@@ -479,29 +479,38 @@ mod tests {
     }
 
     #[test]
-    fn a_fifth_forked_index_is_dropped_and_first_bodies_survive() {
-        let payload = payload(5 * BODY + 9, 9);
+    fn more_than_four_fragments_are_rejected() {
+        let payload = payload(4 * BODY + 1, 9);
         let frames = fragments(&payload);
-        assert_eq!(frames.len(), 6);
+        assert_eq!(frames.len(), 5);
+        let mut r = Reassembler::new(config());
+        assert_eq!(
+            r.accept(Instant::now(), CHANNEL, frames[0].clone()),
+            Outcome::TooManyFragments
+        );
+        assert_eq!(r.pending_len(), 0);
+    }
+
+    #[test]
+    fn a_flood_copy_recovers_a_genuine_body_displaced_by_a_later_forgery() {
+        let payload = payload(BODY + 40, 7);
+        let [f0, f1] = <[FragmentFrame; 2]>::try_from(fragments(&payload)).unwrap();
         let mut r = Reassembler::new(config());
         let now = Instant::now();
 
-        for frame in &frames[..5] {
-            r.accept(now, CHANNEL, frame.clone());
-        }
-        for frame in &frames[..4] {
-            assert_eq!(
-                r.accept(now, CHANNEL, forged(frame, 0xcc)),
-                stored(Placement::Alternative, Completion::Incomplete)
-            );
-        }
+        r.accept(now, CHANNEL, forged(&f1, 0x01));
+        r.accept(now, CHANNEL, f1.clone());
         assert_eq!(
-            r.accept(now, CHANNEL, forged(&frames[4], 0xcc)),
-            Outcome::AlternativeDropped
+            r.accept(now, CHANNEL, forged(&f1, 0x02)),
+            stored(Placement::Replaced, Completion::Incomplete)
         );
         assert_eq!(
-            r.accept(now, CHANNEL, frames[5].clone()),
-            stored(Placement::EmptyIndex, complete(&payload))
+            r.accept(now, CHANNEL, f0),
+            stored(Placement::EmptyIndex, Completion::Unmatched)
+        );
+        assert_eq!(
+            r.accept(now, CHANNEL, f1),
+            stored(Placement::Resolved, complete(&payload))
         );
     }
 

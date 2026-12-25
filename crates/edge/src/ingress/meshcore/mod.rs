@@ -476,12 +476,12 @@ fn reassemble(
                 }
             }
         }
-        Outcome::AlternativeDropped => {
-            metrics::counter!(MESHCORE_REASSEMBLY_ALTERNATIVES_DROPPED_TOTAL).increment(1);
-            tracing::warn!(
+        Outcome::TooManyFragments => {
+            metrics::counter!(MESHCORE_FRAMES_INVALID_TOTAL).increment(1);
+            tracing::debug!(
                 channel_idx,
                 message_id,
-                "conflicting meshcore fragment dropped at the forked-index limit"
+                "meshcore fragment count above 4 rejected"
             );
             None
         }
