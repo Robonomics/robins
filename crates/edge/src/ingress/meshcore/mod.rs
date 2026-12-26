@@ -339,7 +339,10 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
                 }
                 Ok(RadioFrame::QueuedText) => true,
                 Ok(RadioFrame::ChannelData(data)) => {
-                    message = handle_datagram(config, &mut reassembler, Instant::now(), data);
+                    let now = Instant::now();
+                    let expired = reassembler.sweep_expired(now);
+                    metrics::counter!(MESHCORE_REASSEMBLY_EXPIRED_TOTAL).increment(expired as u64);
+                    message = handle_datagram(config, &mut reassembler, now, data);
                     metrics::gauge!(MESHCORE_REASSEMBLY_PENDING).set(reassembler.pending_len() as f64);
                     true
                 }
