@@ -635,6 +635,7 @@ mod tests {
             transport: TransportMetadata {
                 transport: Transport::Http,
                 peer: None,
+                link: None,
             },
             received_at: SystemTime::now(),
         };
@@ -644,6 +645,7 @@ mod tests {
             transport: TransportMetadata {
                 transport: Transport::Meshtastic,
                 peer: None,
+                link: None,
             },
             received_at: SystemTime::now(),
         };

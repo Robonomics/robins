@@ -4,8 +4,8 @@
 # edit to taste. Generate a fresh default with `edge config generate` and
 # validate any file with `edge config check --config <path>`.
 #
-# The [http], [auth], [pubsub], [metrics], [pipeline] and [meshtastic] sections
-# are always active. [blockchain], [batcher] and [storage] enable durable
+# The [http], [auth], [pubsub], [metrics], [pipeline], [meshtastic] and
+# [meshcore] sections are always active. [blockchain], [batcher] and [storage] enable durable
 # batching with on-chain CPS anchoring; [ipfs] is a deferred subsystem shown
 # here disabled for reference.
 
@@ -99,6 +99,32 @@ max_pending = 128
 max_pending_per_sender = 8
 reassembly_timeout_secs = 60
 reassembly_absolute_timeout_secs = 300
+reconnect_min_secs = 1
+reconnect_max_secs = 30
+
+# --- MeshCore ingress --------------------------------------------------------
+# Receives Connectivity Protocol envelopes carried in MeshCore group channel
+# datagrams via a locally-attached companion radio (USB serial firmware), per
+# `src/protobufs/transport/meshcore/v1.md`. Only datagrams on `channel_idx`
+# with `data_type` are accepted. A group datagram has no sender identity, so
+# the channel must be private; authenticity rests on the envelope signature.
+# The adapter owns its own connect/reconnect loop, like [meshtastic].
+[meshcore]
+enabled = false
+# device = "/dev/ttyACM2"
+channel_idx = 1
+# With both set, the channel is written into `channel_idx` on every connect.
+# The file holds the 16-byte secret as 32 hex digits; the all-zero and the
+# Public channel keys are refused.
+# channel_name = "urban"
+# channel_secret_file = "/etc/edge/secrets/meshcore-channel"
+# Testing range; replace once registered in MeshCore number_allocations.md.
+data_type = 0xFF52
+# Tuned for SF8 / BW 62.5 kHz (~1.8 s per datagram); re-derive both for a
+# faster radio preset (spec §11).
+max_pending = 128
+reassembly_timeout_secs = 60
+reassembly_absolute_timeout_secs = 120
 reconnect_min_secs = 1
 reconnect_max_secs = 30
 

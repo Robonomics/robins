@@ -114,6 +114,35 @@ pub const MESHTASTIC_RECONNECTS_TOTAL: &str = "edge_meshtastic_reconnects_total"
 /// Whether the Meshtastic serial session is currently up (gauge, 0 or 1).
 pub const MESHTASTIC_CONNECTION_UP: &str = "edge_meshtastic_connection_up";
 
+/// MeshCore datagrams received on the configured channel and `data_type`
+/// (counter).
+pub const MESHCORE_PACKETS_RECEIVED_TOTAL: &str = "edge_meshcore_packets_received_total";
+/// MeshCore datagrams ignored for another channel or `data_type` (counter).
+pub const MESHCORE_PACKETS_IGNORED_TOTAL: &str = "edge_meshcore_packets_ignored_total";
+/// MeshCore datagrams that are not valid transport frames (counter).
+pub const MESHCORE_FRAMES_INVALID_TOTAL: &str = "edge_meshcore_frames_invalid_total";
+/// MeshCore reassemblies started (counter).
+pub const MESHCORE_REASSEMBLY_STARTED_TOTAL: &str = "edge_meshcore_reassembly_started_total";
+/// MeshCore reassemblies completed (counter).
+pub const MESHCORE_REASSEMBLY_COMPLETED_TOTAL: &str = "edge_meshcore_reassembly_completed_total";
+/// MeshCore reassemblies that expired before completion (counter).
+pub const MESHCORE_REASSEMBLY_EXPIRED_TOTAL: &str = "edge_meshcore_reassembly_expired_total";
+/// Incomplete MeshCore reassemblies evicted to admit a new one (counter).
+pub const MESHCORE_REASSEMBLY_EVICTED_TOTAL: &str = "edge_meshcore_reassembly_evicted_total";
+/// Conflicting MeshCore fragment bodies kept as alternatives (counter).
+pub const MESHCORE_REASSEMBLY_CONFLICTS_KEPT_TOTAL: &str =
+    "edge_meshcore_reassembly_conflicts_kept_total";
+/// Conflicting MeshCore fragment bodies dropped beyond the alternative limits
+/// (counter).
+pub const MESHCORE_REASSEMBLY_ALTERNATIVES_DROPPED_TOTAL: &str =
+    "edge_meshcore_reassembly_alternatives_dropped_total";
+/// Currently pending (incomplete) MeshCore reassemblies (gauge).
+pub const MESHCORE_REASSEMBLY_PENDING: &str = "edge_meshcore_reassembly_pending";
+/// MeshCore serial reconnect attempts (counter).
+pub const MESHCORE_RECONNECTS_TOTAL: &str = "edge_meshcore_reconnects_total";
+/// Whether the MeshCore serial session is currently up (gauge, 0 or 1).
+pub const MESHCORE_CONNECTION_UP: &str = "edge_meshcore_connection_up";
+
 /// Install the global Prometheus recorder and register metric descriptions.
 ///
 /// Returns a [`PrometheusHandle`] used by the operations server to render the
@@ -224,6 +253,55 @@ fn describe() {
         "Whether the Meshtastic serial session is currently up"
     );
 
+    metrics::describe_counter!(
+        MESHCORE_PACKETS_RECEIVED_TOTAL,
+        "MeshCore datagrams received on the configured channel and data_type"
+    );
+    metrics::describe_counter!(
+        MESHCORE_PACKETS_IGNORED_TOTAL,
+        "MeshCore datagrams ignored for another channel or data_type"
+    );
+    metrics::describe_counter!(
+        MESHCORE_FRAMES_INVALID_TOTAL,
+        "MeshCore datagrams that are not valid transport frames"
+    );
+    metrics::describe_counter!(
+        MESHCORE_REASSEMBLY_STARTED_TOTAL,
+        "MeshCore reassemblies started"
+    );
+    metrics::describe_counter!(
+        MESHCORE_REASSEMBLY_COMPLETED_TOTAL,
+        "MeshCore reassemblies completed"
+    );
+    metrics::describe_counter!(
+        MESHCORE_REASSEMBLY_EXPIRED_TOTAL,
+        "MeshCore reassemblies that expired before completion"
+    );
+    metrics::describe_counter!(
+        MESHCORE_REASSEMBLY_EVICTED_TOTAL,
+        "Incomplete MeshCore reassemblies evicted to admit a new one"
+    );
+    metrics::describe_counter!(
+        MESHCORE_REASSEMBLY_CONFLICTS_KEPT_TOTAL,
+        "Conflicting MeshCore fragment bodies kept as alternatives"
+    );
+    metrics::describe_counter!(
+        MESHCORE_REASSEMBLY_ALTERNATIVES_DROPPED_TOTAL,
+        "MeshCore fragment bodies discarded at the alternative limits, rotated out or dropped"
+    );
+    metrics::describe_gauge!(
+        MESHCORE_REASSEMBLY_PENDING,
+        "Currently pending (incomplete) MeshCore reassemblies"
+    );
+    metrics::describe_counter!(
+        MESHCORE_RECONNECTS_TOTAL,
+        "MeshCore serial reconnect attempts"
+    );
+    metrics::describe_gauge!(
+        MESHCORE_CONNECTION_UP,
+        "Whether the MeshCore serial session is currently up"
+    );
+
     metrics::describe_gauge!(
         BATCHER_PENDING_MESSAGES,
         "Authorized messages persisted and waiting to be batched"
@@ -320,6 +398,18 @@ mod tests {
             MESHTASTIC_REASSEMBLY_PENDING,
             MESHTASTIC_RECONNECTS_TOTAL,
             MESHTASTIC_CONNECTION_UP,
+            MESHCORE_PACKETS_RECEIVED_TOTAL,
+            MESHCORE_PACKETS_IGNORED_TOTAL,
+            MESHCORE_FRAMES_INVALID_TOTAL,
+            MESHCORE_REASSEMBLY_STARTED_TOTAL,
+            MESHCORE_REASSEMBLY_COMPLETED_TOTAL,
+            MESHCORE_REASSEMBLY_EXPIRED_TOTAL,
+            MESHCORE_REASSEMBLY_EVICTED_TOTAL,
+            MESHCORE_REASSEMBLY_CONFLICTS_KEPT_TOTAL,
+            MESHCORE_REASSEMBLY_ALTERNATIVES_DROPPED_TOTAL,
+            MESHCORE_REASSEMBLY_PENDING,
+            MESHCORE_RECONNECTS_TOTAL,
+            MESHCORE_CONNECTION_UP,
             BATCHER_PENDING_MESSAGES,
             BATCHER_READY_BATCHES,
             BATCHER_OLDEST_PENDING_AGE_SECONDS,

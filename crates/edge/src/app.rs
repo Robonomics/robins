@@ -21,8 +21,8 @@
 //!
 //! ```text
 //!   HTTP ingress ─┐
-//!                 ├─▶ bounded channel ─▶ pipeline (verify→auth→dedup) ─┬▶ gossip publisher
-//!   Meshtastic ───┘                                                    │
+//!   Meshtastic ───┼─▶ bounded channel ─▶ pipeline (verify→auth→dedup) ─┬▶ gossip publisher
+//!   MeshCore ─────┘                                                    │
 //!                                                                      └▶ batch sink ─▶ redb pending
 //!                                                                                          │
 //!                       CPS.set_payload ◀─ anchor ◀─ redb ready ◀─ batcher ◀──────────────┘
@@ -46,6 +46,7 @@ use crate::batch_store::{reconcile_format, BatchStore, RedbBatchStore};
 use crate::batcher::Batcher;
 use crate::chain::ChainRegistry;
 use crate::config::{AuthMode, Config};
+use crate::ingress::meshcore::MeshCoreIngress;
 use crate::ingress::meshtastic::MeshtasticIngress;
 use crate::ingress::{self, Ingress, IngressSender};
 use crate::observability::{self, Health};
@@ -180,11 +181,22 @@ impl EdgeApp {
             None
         };
 
-        // Meshtastic ingress. Unlike HTTP, the radio may be absent or
-        // disconnected at startup; the adapter owns its own reconnect/backoff
-        // loop so a missing device never blocks daemon startup.
+        // Radio ingress. Unlike HTTP, a radio may be absent or disconnected at
+        // startup; each adapter owns its own reconnect/backoff loop so a
+        // missing device never blocks daemon startup.
         if config.meshtastic.enabled {
-            spawn_meshtastic_ingress(&config, ingress_tx, &controller, &mut tasks);
+            let ingress = MeshtasticIngress::new(config.meshtastic.clone());
+            spawn_ingress(
+                Box::new(ingress),
+                ingress_tx.clone(),
+                &controller,
+                &mut tasks,
+            );
+        }
+        if config.meshcore.enabled {
+            let ingress = MeshCoreIngress::new(config.meshcore.clone())
+                .context("failed to start MeshCore ingress")?;
+            spawn_ingress(Box::new(ingress), ingress_tx, &controller, &mut tasks);
         }
 
         // Operations server.
@@ -365,22 +377,19 @@ async fn spawn_http_ingress(
     Ok(addr)
 }
 
-/// Spawn the Meshtastic serial ingress adapter, if enabled.
-///
-/// The adapter manages its own connect/reconnect loop against the configured
-/// serial device, so this simply hands it the shared ingress channel and a
-/// shutdown subscription and lets it run for the lifetime of the daemon.
-fn spawn_meshtastic_ingress(
-    config: &Config,
+/// Run a radio ingress adapter for the lifetime of the daemon, handing it the
+/// shared ingress channel and a shutdown subscription.
+fn spawn_ingress(
+    ingress: Box<dyn Ingress>,
     ingress_tx: IngressSender,
     controller: &ShutdownController,
     tasks: &mut Vec<JoinHandle<()>>,
 ) {
-    let ingress = Box::new(MeshtasticIngress::new(config.meshtastic.clone()));
     let shutdown = controller.subscribe();
     tasks.push(tokio::spawn(async move {
+        let transport = ingress.transport().as_str();
         if let Err(err) = ingress.run(ingress_tx, shutdown).await {
-            tracing::error!(%err, "Meshtastic ingress terminated with an error");
+            tracing::error!(%err, transport, "ingress terminated with an error");
         }
     }));
 }

@@ -222,12 +222,30 @@ A fully commented example lives at [`examples/gateway.toml`](examples/gateway.to
 |              | `reassembly_absolute_timeout_secs` | `300`           | Absolute lifetime for an incomplete assembly (seconds). |
 |              | `reconnect_min_secs`  | `1`                          | Minimum serial reconnect backoff (seconds).            |
 |              | `reconnect_max_secs`  | `30`                         | Maximum serial reconnect backoff (seconds).            |
+| `[meshcore]` | `enabled`             | `false`                      | Enable the MeshCore companion radio ingress transport. |
+|              | `device`              | —                            | Serial device path of the companion radio; required if enabled. |
+|              | `channel_idx`         | `1`                          | Channel slot to receive on; other slots are ignored.   |
+|              | `channel_name`        | —                            | With `channel_secret_file`, written into `channel_idx` on every connect. |
+|              | `channel_secret_file` | —                            | File with the 16-byte channel secret as 32 hex digits. |
+|              | `data_type`           | `0xFF52`                     | MeshCore `data_type` carrying Connectivity Protocol frames. |
+|              | `max_pending`         | `128`                        | Max incomplete reassemblies; the oldest is evicted beyond it. |
+|              | `reassembly_timeout_secs` | `60`                     | Idle timeout for an incomplete assembly (seconds).     |
+|              | `reassembly_absolute_timeout_secs` | `120`           | Absolute lifetime of an assembly, and suppression window of a completed one (seconds). |
+|              | `reconnect_min_secs`  | `1`                          | Minimum serial reconnect backoff (seconds).            |
+|              | `reconnect_max_secs`  | `30`                         | Maximum serial reconnect backoff (seconds).            |
 
 Only decoded packets with `pki_encrypted = true`, addressed to `port_num`, are
 accepted as Connectivity Protocol ingress — this mirrors the PKI-authentication
 requirement in the Transport v1 spec (`src/protobufs/transport/meshtastic/v1.md`).
 The adapter owns its own connect/reconnect loop, so a missing or disconnected
 radio never blocks daemon startup or the HTTP ingress path.
+
+MeshCore ingress (`src/protobufs/transport/meshcore/v1.md`) accepts group
+datagrams on `channel_idx` with `data_type` from a companion radio running the
+USB serial firmware. A group datagram carries no sender, so the channel must be
+private, and reassembly keeps conflicting fragments as alternatives instead of
+dropping the message. The serial port is opened exclusively: stop `meshcore-cli`
+before starting the gateway.
 
 ### CPS subtree authorization
 

@@ -21,7 +21,7 @@
 //! schema is defined here and mirrors the `edge` API specification. Sections for
 //! subsystems that land in later phases (`ipfs`) are modelled so that
 //! `edge config check` can validate a complete file, even though the runtime
-//! only wires up `http`, `meshtastic`, `auth`, `pubsub`, `metrics` and, when
+//! only wires up `http`, `meshtastic`, `meshcore`, `auth`, `pubsub`, `metrics` and, when
 //! `blockchain.enabled`, durable batching (`batcher`, `storage`) with CPS
 //! anchoring (`blockchain`).
 //!
@@ -49,6 +49,8 @@ pub struct Config {
     pub pubsub: PubsubConfig,
     /// Meshtastic ingress transport.
     pub meshtastic: MeshtasticConfig,
+    /// MeshCore ingress transport.
+    pub meshcore: MeshCoreConfig,
     /// IPFS durable publishing (deferred subsystem).
     pub ipfs: IpfsConfig,
     /// Robonomics CPS anchoring of batches.
@@ -279,6 +281,107 @@ impl Default for MeshtasticConfig {
             reconnect_min_secs: 1,
             reconnect_max_secs: 30,
         }
+    }
+}
+
+/// MeshCore ingress configuration (`[meshcore]`).
+///
+/// Receive-side parameters of the Connectivity Protocol MeshCore v1
+/// specification (`src/protobufs/transport/meshcore/v1.md`) for a companion
+/// radio on USB serial.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MeshCoreConfig {
+    /// Whether MeshCore ingress is enabled.
+    pub enabled: bool,
+    /// Serial device path of the companion radio.
+    pub device: Option<String>,
+    /// Radio channel slot to receive on. Datagrams on other slots are ignored.
+    pub channel_idx: u8,
+    /// With `channel_secret_file`, write this channel into `channel_idx` on
+    /// every connect.
+    pub channel_name: Option<String>,
+    /// File holding the 16-byte channel secret as hex.
+    pub channel_secret_file: Option<PathBuf>,
+    /// MeshCore `data_type` carrying Connectivity Protocol frames.
+    pub data_type: u16,
+    /// Incomplete reassemblies kept; the oldest is evicted beyond this.
+    pub max_pending: usize,
+    /// Idle timeout of an incomplete assembly, in seconds.
+    pub reassembly_timeout_secs: u64,
+    /// Absolute lifetime of an incomplete assembly, and how long a completed
+    /// one is suppressed, in seconds.
+    pub reassembly_absolute_timeout_secs: u64,
+    /// Minimum serial reconnect backoff, in seconds.
+    pub reconnect_min_secs: u64,
+    /// Maximum serial reconnect backoff, in seconds.
+    pub reconnect_max_secs: u64,
+}
+
+impl Default for MeshCoreConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            device: None,
+            channel_idx: 1,
+            channel_name: None,
+            channel_secret_file: None,
+            data_type: 0xff52,
+            max_pending: 128,
+            reassembly_timeout_secs: 60,
+            reassembly_absolute_timeout_secs: 120,
+            reconnect_min_secs: 1,
+            reconnect_max_secs: 30,
+        }
+    }
+}
+
+impl MeshCoreConfig {
+    fn validate(&self) -> Result<(), String> {
+        let Some(device) = &self.device else {
+            return Err("meshcore.enabled = true requires meshcore.device".to_string());
+        };
+        if device.is_empty() {
+            return Err("meshcore.device must not be empty".to_string());
+        }
+        match (&self.channel_name, &self.channel_secret_file) {
+            (Some(name), Some(_)) => {
+                crate::ingress::meshcore::companion::ChannelName::new(name)
+                    .map_err(|e| format!("meshcore.channel_name: {e}"))?;
+            }
+            (None, None) => {}
+            _ => {
+                return Err(
+                    "meshcore.channel_name and meshcore.channel_secret_file go together"
+                        .to_string(),
+                )
+            }
+        }
+        if self.data_type == 0 {
+            return Err("meshcore.data_type 0 is reserved by MeshCore".to_string());
+        }
+        for (name, value) in [
+            ("meshcore.max_pending", self.max_pending as u64),
+            (
+                "meshcore.reassembly_timeout_secs",
+                self.reassembly_timeout_secs,
+            ),
+            (
+                "meshcore.reassembly_absolute_timeout_secs",
+                self.reassembly_absolute_timeout_secs,
+            ),
+            ("meshcore.reconnect_min_secs", self.reconnect_min_secs),
+        ] {
+            if value == 0 {
+                return Err(format!("{name} must be non-zero"));
+            }
+        }
+        if self.reconnect_max_secs < self.reconnect_min_secs {
+            return Err(
+                "meshcore.reconnect_max_secs must be >= meshcore.reconnect_min_secs".to_string(),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -602,6 +705,15 @@ impl Config {
             }
         }
 
+        if self.meshcore.enabled {
+            self.meshcore.validate().map_err(ConfigError::Invalid)?;
+            if self.meshtastic.enabled && self.meshtastic.device == self.meshcore.device {
+                return Err(ConfigError::Invalid(
+                    "meshtastic.device and meshcore.device must be different radios".to_string(),
+                ));
+            }
+        }
+
         self.batcher.validate().map_err(ConfigError::Invalid)?;
 
         if self.blockchain.enabled {
@@ -917,5 +1029,73 @@ mod tests {
         let mut cfg = Config::default();
         cfg.blockchain.endpoint = Some("http://rpc".into());
         assert!(cfg.validate().is_err());
+    }
+
+    fn meshcore_config(extra: &str) -> Result<Config, ConfigError> {
+        let cfg: Config = toml::from_str(&format!(
+            "[meshcore]\nenabled = true\ndevice = \"/dev/ttyACM2\"\n{extra}"
+        ))?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    #[test]
+    fn meshcore_section_gets_spec_defaults() {
+        let cfg = meshcore_config("").expect("valid");
+        assert_eq!(cfg.meshcore.channel_idx, 1);
+        assert_eq!(cfg.meshcore.data_type, 0xff52);
+        assert_eq!(cfg.meshcore.max_pending, 128);
+        assert_eq!(cfg.meshcore.reassembly_timeout_secs, 60);
+        assert_eq!(cfg.meshcore.reassembly_absolute_timeout_secs, 120);
+        assert!(!Config::default().meshcore.enabled);
+    }
+
+    #[test]
+    fn meshcore_requires_a_device() {
+        let cfg: Config = toml::from_str("[meshcore]\nenabled = true").unwrap();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn meshcore_channel_provisioning_needs_name_and_secret_file_together() {
+        assert!(meshcore_config(
+            "channel_name = \"urban\"\nchannel_secret_file = \"/etc/edge/meshcore.key\""
+        )
+        .is_ok());
+        assert!(meshcore_config("channel_name = \"urban\"").is_err());
+        assert!(meshcore_config("channel_secret_file = \"/etc/edge/meshcore.key\"").is_err());
+        let long = "x".repeat(32);
+        assert!(meshcore_config(&format!(
+            "channel_name = \"{long}\"\nchannel_secret_file = \"/etc/edge/meshcore.key\""
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn meshcore_rejects_reserved_data_type_and_zero_limits() {
+        assert!(meshcore_config("data_type = 0").is_err());
+        assert!(meshcore_config("max_pending = 0").is_err());
+        assert!(meshcore_config("reassembly_absolute_timeout_secs = 0").is_err());
+        assert!(meshcore_config("reconnect_min_secs = 5\nreconnect_max_secs = 1").is_err());
+    }
+
+    #[test]
+    fn meshcore_and_meshtastic_cannot_share_a_radio() {
+        let both = |device: &str| {
+            let cfg: Config = toml::from_str(&format!(
+                "[meshtastic]\nenabled = true\ndevice = \"/dev/ttyACM0\"\n\
+                 [meshcore]\nenabled = true\ndevice = \"{device}\""
+            ))
+            .unwrap();
+            cfg.validate()
+        };
+        assert!(both("/dev/ttyACM0").is_err());
+        assert!(both("/dev/ttyACM2").is_ok());
+    }
+
+    #[test]
+    fn example_gateway_config_is_valid() {
+        let cfg: Config = toml::from_str(include_str!("../examples/gateway.toml")).expect("parse");
+        cfg.validate().expect("valid");
     }
 }
