@@ -176,8 +176,14 @@ struct Link<S> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
     async fn send(&mut self, command: Command<'_>) -> io::Result<()> {
-        self.stream.write_all(&command.encode()).await?;
-        self.stream.flush().await
+        tokio::time::timeout(REPLY_TIMEOUT, async {
+            self.stream.write_all(&command.encode()).await?;
+            self.stream.flush().await
+        })
+        .await
+        .map_err(|_| {
+            io::Error::new(io::ErrorKind::TimedOut, "companion radio write timed out")
+        })?
     }
 
     async fn recv(&mut self) -> io::Result<RadioFrame> {
